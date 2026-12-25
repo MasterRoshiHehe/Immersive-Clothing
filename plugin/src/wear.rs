@@ -104,11 +104,11 @@ impl Part {
         [&self.header[1], self.own.as_slice()].concat()
     }
 
-    /// Whether any point is more than 0.1 mm away, of two lists as `Scene::pack` makes them.
-    pub fn differ(&self, a: &[u64], b: &[u64]) -> bool {
+    /// Whether any point is more than `most` metres away, of two lists as `Target::pack` makes them.
+    pub fn differ(&self, a: &[u64], b: &[u64], most: f64) -> bool {
         let far = |a: u64, b: u64| {
             let (a, b) = (self.packing.unpack(a), self.packing.unpack(b));
-            (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() > 1e-8
+            (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() > most * most
         };
         a.iter().zip(b).skip(BOX_WORDS).any(|(a, b)| a != b && far(*a, *b))
     }

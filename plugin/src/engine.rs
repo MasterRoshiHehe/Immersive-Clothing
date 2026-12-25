@@ -8,18 +8,25 @@ use std::time::{Duration, Instant};
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
 use crate::foresee::foresee;
 use crate::garment::Piece;
-use crate::scene::{Scene, params};
+use crate::ride::{Held, Rig};
+use crate::scene::{Scene, Target, params};
 use crate::wear::{Part, find, read_worn};
 
-/// Meshes that are only seen from further away get new points once in so many updates.
+/// Meshes that are only seen from further away get new points once in so many updates of the solver.
 const FAR: u32 = 6;
 /// Poses kept, to see where the bones are going.
 const KNOWN: usize = 3;
-/// The solver rests after an update for this part of the time it worked while she moves, and for all of it while she stands
-/// still.
-const REST: f32 = 0.5;
-/// A frame is not taken to be longer than this.
-const LATE: Duration = Duration::from_millis(34);
+/// The solver rests after an update for so many times what it took: the rider keeps the layers apart until the next one.
+const REST: f32 = 1.5;
+/// But never longer than this.
+const LONGEST: Duration = Duration::from_millis(60);
+/// A pose is seen so many frames after it was left: its points are sent with the next frame, and that one is drawn on the
+/// bones of about half a frame later.
+const SEEN: f32 = 1.5;
+/// Longest time a frame counts for.
+const FRAME: Duration = Duration::from_millis(40);
+/// A mesh gets new points when one of them is this far off, in metres.
+const OFF: f64 = 2e-4;
 
 /// Where a bone's place comes from: its slot in the game's list, or, for one the person lacks, the bone it hangs on.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +51,9 @@ pub struct Load {
     pub updates: u32,
     pub sum_ms: f32,
     pub most_ms: f32,
+    /// Poses the rider took an answer along to, and the time that took.
+    pub rides: u32,
+    pub ride_ms: f32,
     pub contacts: usize,
     pub tangled: usize,
     /// Points held at the edge of their mesh's box.
@@ -57,6 +67,10 @@ struct Desk {
     /// The newest pose first, and whether it is still to be worked on.
     poses: VecDeque<(Instant, Vec<u8>)>,
     new: bool,
+    /// The same for the rider.
+    fresh: bool,
+    /// The solver's last answer and its number.
+    held: Option<(u32, Arc<Held>)>,
     answer: Option<Answer>,
     load: Load,
 }
@@ -117,16 +131,20 @@ fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<(Scene, Rest), String>,
     (done, said)
 }
 
+/// Runs a thread's work; a fault in it ends this outfit and nothing else.
+fn guarded(s: &Shared, work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        s.desk().ready = Some(Err("the solver stopped by a fault".into()));
+    }
+}
+
 impl Engine {
     pub fn start(worn: Vec<Piece>, skeleton: Skeleton, pool: Arc<rayon::ThreadPool>) -> Engine {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         std::thread::spawn(move || {
             crate::calm();
-            let fail = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.install(|| work(&s, &worn, skeleton))));
-            if fail.is_err() {
-                s.desk().ready = Some(Err("the solver stopped by a fault".into()));
-            }
+            guarded(&s, || pool.install(|| work(&s, &worn, skeleton)));
         });
         Engine(shared)
     }
@@ -149,7 +167,7 @@ impl Engine {
         let mut d = self.0.desk();
         d.poses.truncate(KNOWN - 1);
         d.poses.push_front((Instant::now(), all));
-        d.new = true;
+        (d.new, d.fresh) = (true, true);
         drop(d);
         self.0.bell.notify_all();
     }
@@ -163,7 +181,7 @@ impl Engine {
     }
 }
 
-fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
+fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     let clock = Instant::now();
     let (made, mut said) = set_up(worn, skeleton);
     let (mut scene, rest) = match made {
@@ -179,51 +197,91 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
     s.desk().ready = Some(Ok(Ready {
         names: scene.names.clone(), made: rest.0, parts: scene.targets.iter().map(|t| t.part.clone()).collect(), said,
     }));
+    let (rider, rig, targets) = (s.clone(), scene.rig.clone(), scene.targets.clone());
+    std::thread::spawn(move || guarded(&rider, || {
+        // One thread of its own: it must not wait for the solver's.
+        match rayon::ThreadPoolBuilder::new().num_threads(1).start_handler(|_| crate::calm()).build() {
+            Ok(one) => one.install(|| ride(&rider, &rig, &targets)),
+            Err(e) => rider.desk().ready = Some(Err(format!("no thread: {e}"))),
+        }
+    }));
     let mut sources: Vec<Source> = Vec::new();
-    let mut last: Vec<Vec<u64>> = scene.targets.iter().map(Scene::unmoved).collect();
-    let mut round = 0;
-    // What an update takes, more or less.
-    let mut usual = Duration::ZERO;
-    loop {
+    for round in 1.. {
         let all = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
                     return;
                 }
-                if let Some(from) = d.sources.take() {
-                    sources = from;
+                if let Some(from) = d.sources.as_ref().filter(|_| sources.is_empty()) {
+                    sources = from.clone();
                 }
-                if !sources.is_empty() && std::mem::take(&mut d.new) {
-                    break d.poses.clone();
+                if !sources.is_empty() && std::mem::take(&mut d.new) && let Some((_, p)) = d.poses.front() {
+                    break p.clone();
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A bone that is no number for a moment: the next pose will do.
         let clock = Instant::now();
+        let Some(pose) = poses(&all, &sources) else { continue };
+        let stats = scene.step(&pose, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
+        let held = Arc::new(scene.held());
+        let took = clock.elapsed();
+        let ms = took.as_secs_f32() * 1e3;
+        let mut d = s.desk();
+        d.held = Some((round, held));
+        let l = &mut d.load;
+        (l.updates, l.sum_ms, l.most_ms) = (l.updates + 1, l.sum_ms + ms, l.most_ms.max(ms));
+        (l.contacts, l.tangled) = (stats.contacts, stats.tangled);
+        drop(d);
+        std::thread::sleep(took.mul_f32(REST).min(LONGEST));
+    }
+}
+
+/// Takes the last answer along to every new pose, and makes the meshes' points of it.
+fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
+    let mut last: Vec<Vec<u64>> = targets.iter().map(Scene::unmoved).collect();
+    let mut sources: Vec<Source> = Vec::new();
+    let mut far = 0;
+    loop {
+        let (all, (round, held)) = {
+            let mut d = s.desk();
+            loop {
+                if s.stop.load(Relaxed) {
+                    return;
+                }
+                if let Some(from) = d.sources.as_ref().filter(|_| sources.is_empty()) {
+                    sources = from.clone();
+                }
+                if !sources.is_empty() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
+                    break (d.poses.clone(), held);
+                }
+                d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let clock = Instant::now();
         let known: Vec<_> = all.iter().map_while(|(t, p)| Some((all[0].0 - *t, poses(p, &sources)?))).collect();
         if known.is_empty() {
             continue;
         }
-        // The answer is seen from the end of this update to the end of the next one, on the bones of the next frame.
-        let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(LATE));
-        let pose = foresee(&known, all[0].0.elapsed() + usual.mul_f32(1.0 + (1.0 + REST) / 2.0) + frame);
-        let stats = scene.step(&pose, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
+        let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(FRAME));
+        let moved = rig.ride(&held, &foresee(&known, frame.mul_f32(SEEN)));
+        // The first answer goes to all meshes.
+        let also_far = far == 0 || round >= far + FAR;
+        if also_far {
+            far = round;
+        }
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
-        for (i, t) in scene.targets.iter().enumerate().filter(|t| !t.1.part.far || round % FAR == 0) {
-            let (q, c) = scene.pack(t);
+        for (i, t) in targets.iter().enumerate().filter(|t| also_far || !t.1.part.far) {
+            let (q, c) = t.pack(|v| moved[v]);
             cut += c;
-            if t.part.differ(&q, &last[i]) {
+            if t.part.differ(&q, &last[i], OFF) {
                 last[i].clone_from(&q);
                 answer.push((i, q));
             }
         }
-        round += 1;
-        let took = clock.elapsed();
-        let ms = took.as_secs_f32() * 1e3;
-        usual = if usual.is_zero() { took.min(LATE) } else { usual.mul_f32(0.9) + took.min(3 * LATE).mul_f32(0.1) };
         let mut d = s.desk();
         // What was not taken yet and did not change again still has to go.
         if let Some(old) = d.answer.take() {
@@ -235,10 +293,6 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
         }
         d.answer = Some(answer).filter(|a| !a.is_empty());
         let l = &mut d.load;
-        (l.updates, l.sum_ms, l.most_ms) = (l.updates + 1, l.sum_ms + ms, l.most_ms.max(ms));
-        (l.contacts, l.tangled, l.cut) = (stats.contacts, stats.tangled, cut);
-        drop(d);
-        // The answer is kept in the space of the shape as made and holds until the next one.
-        std::thread::sleep(if scene.lively() { took.mul_f32(REST) } else { took });
+        (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
     }
 }

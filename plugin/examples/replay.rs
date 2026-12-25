@@ -11,7 +11,7 @@ use std::time::Instant;
 use ogc::distance::point_triangle;
 use ogc::math::{V3, v3};
 use ogc_cloth::bones::{Aff, Rest, Skeleton, Trs, check, records};
-use ogc_cloth::wear::{Found, Is, Shape};
+use ogc_cloth::wear::{Found, Shape};
 use ogc_cloth::{garment, mem, scene, wear};
 #[path = "dump.rs"]
 mod dump;
@@ -403,8 +403,12 @@ fn main() {
         // first mark to the last one and back `HZ` times a second.
         let (dt, took, rest_share, hz) = (1.0 / var("FPS", 30.0), var("TOOK", 0.026), var("REST", 1.0), var("HZ", 2.5));
         let (a, b) = (&c.poses[0], c.poses.last().unwrap());
-        let real = |t: f32| -> Pose { let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
-        let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, Vec<Vec<V3>>)>::new(), None);
+        // WALK=n: through all poses instead, n of them a second.
+        let walk = var("WALK", 0.0);
+        let real = |t: f32| -> Pose { if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
+        let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, ogc_cloth::ride::Held)>::new(), None::<ogc_cloth::ride::Held>);
+        let mut every_pair = std::collections::BTreeMap::<String, (f32, f32)>::new();
+        let (ride, mut rode, mut work) = (std::env::var("RIDE").is_ok(), 0.0f32, 0.0f32);
         let (from, frames) = (var("FROM", 60.0) as i32, var("FRAMES", 20.0) as i32);
         let (mut sum, mut most, mut all, mut others) = (0.0, 0.0f32, Vec::new(), [0.0f32; 3]);
         for f in 0..from + frames {
@@ -418,24 +422,35 @@ fn main() {
                 let known: Vec<_> = (0..3).filter(|i| k - i >= 0).map(|i| (std::time::Duration::from_secs_f32(i as f32 * dt), bones(&slots, &real((k - i) as f32 * dt)))).collect();
                 let by = if std::env::var("FORESEE").is_ok() { (start - k as f32 * dt) + took + took * (1.0 + rest_share) / 2.0 + dt * var("PLUS", 1.0) } else { 0.0 };
                 s.step(&ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(by)), &p);
-                let made = seen.iter().map(|v| {
-                    let mut made = v.shape.made.clone();
-                    let mut from = 0;
-                    if v.layer > 0 { for part in v.shape.parts.iter().take(v.shape.main) {
-                        let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
-                        for (o, q) in made[from..].iter_mut().zip(&s.pack(t).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
-                        from += part.own.len();
-                    } }
-                    made
-                }).collect();
-                waits.push((start + took, made));
+                let c = Instant::now();
+                let held = s.held();
+                work = work.max(c.elapsed().as_secs_f32() * 1e3);
+                waits.push((start + took, held));
                 free = start + took * (1.0 + rest_share);
             }
             while waits.first().is_some_and(|w| w.0 <= t) { shown = Some(waits.remove(0).1); }
             if f < from { continue; }
             // The bones are drawn `LATE` frames after the ones a script can read.
             let pose = real(t + var("LATE", 0.0) * dt);
-            let at: Vec<Vec<V3>> = seen.iter().zip(shown.as_ref().unwrap()).map(|(v, made)| {
+            let held = shown.as_ref().unwrap();
+            let c = Instant::now();
+            let moved = if ride {
+                let back = var("BACK", 1.0);
+                let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(i as f32 * dt), bones(&slots, &real(t - (i as f32 + back) * dt)))).collect();
+                s.rig.ride(held, &ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(dt * var("RPLUS", 2.0))))
+            } else { held.moved.clone() };
+            rode = rode.max(c.elapsed().as_secs_f32() * 1e3);
+            let shapes: Vec<Vec<V3>> = seen.iter().map(|v| {
+                let mut made = v.shape.made.clone();
+                let mut from = 0;
+                if v.layer > 0 { for part in v.shape.parts.iter().take(v.shape.main) {
+                    let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
+                    for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| moved[v]).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
+                    from += part.own.len();
+                } }
+                made
+            }).collect();
+            let at: Vec<Vec<V3>> = seen.iter().zip(&shapes).map(|(v, made)| {
                 let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
                 points(&v.shape, made, &m)
             }).collect();
@@ -443,10 +458,12 @@ fn main() {
             let of = |k: &str| say.split(k).nth(1).map_or(0.0, |v| v.split_whitespace().next().unwrap().parse::<f32>().unwrap());
             let v = of("2 over 3: ");
             for (o, k) in others.iter_mut().zip(["0 over 1: ", "0 over 2: ", "0 over 3: "]) { *o += of(k) / frames as f32; }
+            for w in say.lines().filter(|l| l.contains("seen through")).flat_map(|l| l.split("  ").skip(1)) { if let Some((k, n)) = w.split_once(": ") && let Ok(n) = n.trim().parse::<f32>() { let e = every_pair.entry(k.trim().to_owned()).or_insert((0.0f32, 0.0f32)); *e = (e.0 + n / frames as f32, e.1.max(n)); } }
             all.push(format!("{v:.0}")); sum += v; most = most.max(v);
             if f + 1 == from + frames { println!("last frame: {}", say.trim()); }
         }
-        println!("top through jacket, cm2 over 8 sides, frame by frame: {}\nCLOCK mean {:.0} most {most:.0}; skin through 1, 2, 3: {others:.0?}", all.join(" "), sum / frames as f32);
+        println!("PAIRS {}", every_pair.iter().map(|(k, v)| format!("{k}: {:.0}/{:.0}", v.0, v.1)).collect::<Vec<_>>().join("  "));
+        println!("top through jacket, cm2 over 8 sides, frame by frame: {}\nCLOCK mean {:.0} most {most:.0}; skin through 1, 2, 3: {others:.0?}; holds {work:.1} ms, ride {rode:.1} ms at most", all.join(" "), sum / frames as f32);
         return;
     }
     let mut times = Vec::new();
@@ -580,7 +597,7 @@ fn main() {
     times.sort_by(f32::total_cmp);
     if !times.is_empty() { println!("first {first:.0} ms, then mean {mean:.1}, 95% {:.1}, most {:.1} ms", times[times.len() * 95 / 100], times[times.len() - 1]); }
     let (mut cut, mut changed, mut len) = (0, 0, 0);
-    for t in &s.targets {
+    for t in s.targets.iter() {
         let (q, c) = s.pack(t);
         cut += c; len += q.len() - garment::BOX_WORDS;
         changed += q.iter().zip(&scene::Scene::unmoved(t)).filter(|(a, b)| a != b).count();

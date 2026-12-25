@@ -1,5 +1,6 @@
 //! Skin and clothes as one problem for the solver, and the way back from its answer to the points of the game's meshes.
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ogc::contact::{Body, Cloth, Radii};
 use ogc::detect::OVER;
@@ -8,6 +9,7 @@ use ogc::mesh::Mesh;
 use ogc::solver::{Params, Sim, Stats};
 use rayon::prelude::*;
 
+use crate::ride::{Held, Rig, Sheets};
 use crate::bones::{Aff, Rest, Trs};
 use crate::garment::BOX_WORDS;
 use crate::wear::{Part, Shape, Worn};
@@ -78,15 +80,15 @@ fn covered(made: &[V3], layer: &[u8]) -> f32 {
     count.values().map(|c| c.0 / c.1).fold(0.0, f32::max)
 }
 
-struct Bone {
+pub struct Bone {
     /// From the shape as made to the bone's own space.
-    undo: Aff,
-    made: Trs,
+    pub undo: Aff,
+    pub made: Trs,
 }
 
 const STAYS: ([u32; 3], [f32; 3]) = ([0; 3], [0.0; 3]);
 
-type Hang = Vec<[(u16, f32); 8]>;
+pub type Hang = Vec<[(u16, f32); 8]>;
 
 /// The points of one mesh that are ours to move: for each, the points of the scene it follows and how much, or `STAYS`.
 pub struct Target {
@@ -96,17 +98,30 @@ pub struct Target {
     places: Vec<V3>,
 }
 
+impl Target {
+    /// `by`: how far each point of the scene went.
+    pub fn pack(&self, by: impl Fn(usize) -> V3) -> (Vec<u64>, usize) {
+        let mut cut = 0;
+        let mut out = Vec::with_capacity(BOX_WORDS + self.of.len());
+        out.extend(self.part.header[0]);
+        out.extend(self.of.iter().zip(&self.places).map(|(v, p)| {
+            let at = *p + (0..3).fold(V3::ZERO, |a, k| if v.1[k] > 0.0 { a + by(v.0[k] as usize) * v.1[k] } else { a });
+            let (q, edge) = self.part.packing.pack([at.x, at.y, at.z].map(f64::from));
+            cut += usize::from(edge);
+            q
+        }));
+        (out, cut)
+    }
+}
+
 pub struct Scene {
     /// Names of the bones needed, in the order poses are given.
     pub names: Vec<u32>,
-    bones: Vec<Bone>,
-    skin_made: Vec<V3>,
-    skin_hang: Hang,
-    made: Vec<V3>,
-    hang: Hang,
+    pub rig: Arc<Rig>,
+    sheets: Sheets,
     body: Body,
     sim: Sim,
-    pub targets: Vec<Target>,
+    pub targets: Arc<Vec<Target>>,
     pose: Option<Vec<Trs>>,
     /// See `covered`.
     covered: f32,
@@ -187,7 +202,7 @@ fn order(heights: &[HashMap<u32, f32>]) -> Vec<usize> {
     out
 }
 
-fn bend(m: &[Aff], hang: &[[(u16, f32); 8]]) -> Vec<Aff> {
+pub fn bend(m: &[Aff], hang: &[[(u16, f32); 8]]) -> Vec<Aff> {
     hang.par_iter().with_min_len(512).map(|h| {
         let mut a = Aff::ZERO;
         h.iter().filter(|h| h.1 > 0.0).for_each(|&(b, w)| a.add(&m[b as usize], w));
@@ -195,7 +210,7 @@ fn bend(m: &[Aff], hang: &[[(u16, f32); 8]]) -> Vec<Aff> {
     }).collect()
 }
 
-fn place(a: &[Aff], made: &[V3]) -> Vec<V3> {
+pub fn place(a: &[Aff], made: &[V3]) -> Vec<V3> {
     a.iter().zip(made).map(|(a, p)| a.point(*p)).collect()
 }
 
@@ -312,17 +327,16 @@ impl Scene {
         }).collect::<Result<Vec<_>, String>>()?;
         let covered = covered(&made, &cloth.layer);
         said.push(format!("{:.0}% of a garment lies over or under another", covered * 100.0));
+        let sheets = Sheets::new(&cloth, &made);
         let sim = Sim::new(cloth, &made);
-        Ok(Scene { names, bones, skin_made, skin_hang, moved: vec![V3::ZERO; made.len()], made, hang, body: made_body, sim, targets, pose: None, covered, still: 0.0, said, let_go: 0 })
-    }
-
-    /// Whether she moved in the last update.
-    pub fn lively(&self) -> bool {
-        self.still < 1.0
+        Ok(Scene {
+            names, moved: vec![V3::ZERO; made.len()], sheets, rig: Arc::new(Rig { bones, skin_made, skin_hang, made, hang }), body: made_body, sim, targets: Arc::new(targets),
+            pose: None, covered, still: 0.0, said, let_go: 0,
+        })
     }
 
     pub fn points(&self) -> usize {
-        self.made.len()
+        self.rig.made.len()
     }
 
     /// Farthest any bone went from `a` to `b`.
@@ -333,7 +347,7 @@ impl Scene {
 
     /// One update for the bones as they are now.
     pub fn step(&mut self, pose: &[Trs], p: &Params) -> Stats {
-        assert_eq!(pose.len(), self.bones.len());
+        assert_eq!(pose.len(), self.rig.bones.len());
         let mut p = *p;
         if self.covered == 0.0 {
             (p.radii.rq, p.radii.between) = (ONE_LAYER, p.radii.r);
@@ -349,8 +363,8 @@ impl Scene {
             }
             None => {
                 // The figure as made may stand elsewhere: start from it, but where it is now.
-                let all: Vec<Trs> = self.bones.iter().map(|b| b.made).collect();
-                let by = pose[0].matrix().after(&self.bones[0].undo);
+                let all: Vec<Trs> = self.rig.bones.iter().map(|b| b.made).collect();
+                let by = pose[0].matrix().after(&self.rig.bones[0].undo);
                 let stiff = Trs::of(&by);
                 let by = Trs { s: v3(1.0, 1.0, 1.0), ..stiff }.matrix();
                 (all.iter().map(|b| Trs::of(&by.after(&b.matrix()))).collect(), WAY)
@@ -362,16 +376,16 @@ impl Scene {
         let mut stats = Stats::default();
         for k in 1..=steps {
             let at: Vec<Trs> = if k == steps { pose.to_vec() } else { from.iter().zip(pose).map(|(a, b)| a.toward(b, k as f32 / steps as f32)).collect() };
-            let m: Vec<Aff> = at.iter().zip(&self.bones).map(|(t, b)| t.matrix().after(&b.undo)).collect();
-            let hang = bend(&m, &self.hang);
-            self.body.set(&place(&bend(&m, &self.skin_hang), &self.skin_made));
+            let m: Vec<Aff> = at.iter().zip(&self.rig.bones).map(|(t, b)| t.matrix().after(&b.undo)).collect();
+            let hang = bend(&m, &self.rig.hang);
+            self.body.set(&place(&bend(&m, &self.rig.skin_hang), &self.rig.skin_made));
             if k == 1 && first {
                 // From here on the cloth is taken along.
-                let start: Vec<V3> = { let m: Vec<Aff> = from.iter().zip(&self.bones).map(|(t, b)| t.matrix().after(&b.undo)).collect(); place(&bend(&m, &self.hang), &self.made) };
+                let start: Vec<V3> = { let m: Vec<Aff> = from.iter().zip(&self.rig.bones).map(|(t, b)| t.matrix().after(&b.undo)).collect(); place(&bend(&m, &self.rig.hang), &self.rig.made) };
                 self.sim.set_target(&start);
                 self.sim.x = start;
             }
-            self.sim.follow(&place(&hang, &self.made));
+            self.sim.follow(&place(&hang, &self.rig.made));
             self.let_go();
             self.sim.vel.fill(V3::ZERO);
             stats = self.sim.step(Some(&self.body), &p);
@@ -397,7 +411,7 @@ impl Scene {
 
     /// The answer in the space of the shape as made: it stays right while the bones move on. `share` of the way to it.
     fn take_back(&mut self, hang: &[Aff], share: f32) {
-        self.moved = hang.par_iter().zip(&self.made).zip(&self.sim.x).zip(&self.moved).with_min_len(512).map(|(((a, m), x), last)| {
+        self.moved = hang.par_iter().zip(&self.rig.made).zip(&self.sim.x).zip(&self.moved).with_min_len(512).map(|(((a, m), x), last)| {
             let by = *x - a.point(*m);
             let len = by.norm();
             let by = if len > MOST { by * (MOST / len) } else { by };
@@ -417,7 +431,7 @@ impl Scene {
     }
 
     pub fn made(&self, v: usize) -> V3 {
-        self.made[v]
+        self.rig.made[v]
     }
 
     /// Where the game has the points of `shapes`.
@@ -425,20 +439,16 @@ impl Scene {
         self.sim.target()
     }
 
+    /// The last answer with what holds in it, for the rider.
+    pub fn held(&mut self) -> Held {
+        let pose = self.pose.clone().unwrap_or_else(|| self.rig.bones.iter().map(|b| b.made).collect());
+        self.rig.held(&mut self.sheets, self.moved.clone(), &pose, &self.body)
+    }
+
     /// What a mesh is to hold from `garment::BOX` on: its box and its points for the last answer. The second value counts
     /// points at the edge of the box.
     pub fn pack(&self, target: &Target) -> (Vec<u64>, usize) {
-        let mut cut = 0;
-        let mut out = Vec::with_capacity(BOX_WORDS + target.of.len());
-        out.extend(target.part.header[0]);
-        out.extend(target.of.iter().zip(&target.places).map(|(v, p)| {
-            let by = (0..3).fold(V3::ZERO, |a, k| a + self.moved[v.0[k] as usize] * v.1[k]);
-            let at = *p + by;
-            let (q, edge) = target.part.packing.pack([at.x, at.y, at.z].map(f64::from));
-            cut += usize::from(edge);
-            q
-        }));
-        (out, cut)
+        target.pack(|v| self.moved[v])
     }
 
     /// The same for the shape as made.

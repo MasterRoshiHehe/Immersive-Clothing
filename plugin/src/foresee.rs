@@ -1,5 +1,5 @@
-//! Where the bones will be when an answer is seen. An answer takes a while and is then shown until the next one, and a
-//! body on springs has moved on by then: each answer is worked out for the middle of the time it will be shown.
+//! Where the bones will be when new points are seen. They are sent a frame after the pose they were made for, and a body on
+//! springs has moved on by then.
 use std::time::Duration;
 
 use ogc::math::V3;

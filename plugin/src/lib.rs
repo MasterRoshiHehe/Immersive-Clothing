@@ -5,6 +5,7 @@ pub mod foresee;
 pub mod garment;
 pub mod mark;
 pub mod mem;
+pub mod ride;
 pub mod scene;
 pub mod settings;
 pub mod wear;
