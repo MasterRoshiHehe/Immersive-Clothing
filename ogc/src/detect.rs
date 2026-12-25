@@ -25,7 +25,7 @@ const MADE_ON_SKIN: f32 = 1e-4;
 /// A search looks this much further than what was found last time before it looks everywhere.
 const WIDER: f32 = 2.0;
 /// Sheets further apart than this as made do not lie over each other.
-const OVER: f32 = 0.08;
+pub const OVER: f32 = 0.08;
 
 #[derive(Clone, Debug, Default)]
 pub struct Detected {

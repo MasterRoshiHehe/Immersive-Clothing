@@ -1,17 +1,25 @@
 //! The solver on threads of its own. The game's thread leaves the newest pose and takes the newest answer, and never
 //! waits for either.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
+use crate::foresee::foresee;
 use crate::garment::Piece;
 use crate::scene::{Scene, params};
 use crate::wear::{Part, find, read_worn};
 
 /// Meshes that are only seen from further away get new points once in so many updates.
 const FAR: u32 = 6;
+/// Poses kept, to see where the bones are going.
+const KNOWN: usize = 3;
+/// The solver rests after an update for this part of the time it worked while she moves, and for all of it while she stands
+/// still.
+const REST: f32 = 0.5;
+/// A frame is not taken to be longer than this.
+const LATE: Duration = Duration::from_millis(34);
 
 /// Where a bone's place comes from: its slot in the game's list, or, for one the person lacks, the bone it hangs on.
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +54,9 @@ pub struct Load {
 struct Desk {
     ready: Option<Result<Ready, String>>,
     sources: Option<Vec<Source>>,
-    pose: Option<Vec<u8>>,
+    /// The newest pose first, and whether it is still to be worked on.
+    poses: VecDeque<(Instant, Vec<u8>)>,
+    new: bool,
     answer: Option<Answer>,
     load: Load,
 }
@@ -136,7 +146,11 @@ impl Engine {
 
     /// Leaves a pose. One that was not taken yet is out of date.
     pub fn pose(&self, all: Vec<u8>) {
-        self.0.desk().pose = Some(all);
+        let mut d = self.0.desk();
+        d.poses.truncate(KNOWN - 1);
+        d.poses.push_front((Instant::now(), all));
+        d.new = true;
+        drop(d);
         self.0.bell.notify_all();
     }
 
@@ -168,6 +182,8 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
     let mut sources: Vec<Source> = Vec::new();
     let mut last: Vec<Vec<u64>> = scene.targets.iter().map(Scene::unmoved).collect();
     let mut round = 0;
+    // What an update takes, more or less.
+    let mut usual = Duration::ZERO;
     loop {
         let all = {
             let mut d = s.desk();
@@ -178,15 +194,21 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
                 if let Some(from) = d.sources.take() {
                     sources = from;
                 }
-                if let Some(p) = d.pose.take().filter(|_| !sources.is_empty()) {
-                    break p;
+                if !sources.is_empty() && std::mem::take(&mut d.new) {
+                    break d.poses.clone();
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A bone that is no number for a moment: the next pose will do.
-        let Some(pose) = poses(&all, &sources) else { continue };
         let clock = Instant::now();
+        let known: Vec<_> = all.iter().map_while(|(t, p)| Some((all[0].0 - *t, poses(p, &sources)?))).collect();
+        if known.is_empty() {
+            continue;
+        }
+        // The answer is seen from the end of this update to the end of the next one, on the bones of the next frame.
+        let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(LATE));
+        let pose = foresee(&known, all[0].0.elapsed() + usual.mul_f32(1.0 + (1.0 + REST) / 2.0) + frame);
         let stats = scene.step(&pose, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
@@ -201,6 +223,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
         round += 1;
         let took = clock.elapsed();
         let ms = took.as_secs_f32() * 1e3;
+        usual = if usual.is_zero() { took.min(LATE) } else { usual.mul_f32(0.9) + took.min(3 * LATE).mul_f32(0.1) };
         let mut d = s.desk();
         // What was not taken yet and did not change again still has to go.
         if let Some(old) = d.answer.take() {
@@ -215,7 +238,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
         (l.updates, l.sum_ms, l.most_ms) = (l.updates + 1, l.sum_ms + ms, l.most_ms.max(ms));
         (l.contacts, l.tangled, l.cut) = (stats.contacts, stats.tangled, cut);
         drop(d);
-        // Rests for as long as it worked: the answer is kept in the space of the shape as made and holds until the next one.
-        std::thread::sleep(took);
+        // The answer is kept in the space of the shape as made and holds until the next one.
+        std::thread::sleep(if scene.lively() { took.mul_f32(REST) } else { took });
     }
 }

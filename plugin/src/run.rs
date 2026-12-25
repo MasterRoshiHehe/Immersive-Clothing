@@ -134,15 +134,20 @@ pub fn run() -> ! {
     let (tell_mark, marks) = std::sync::mpsc::channel::<String>();
     let mut player = None;
     let mut cost = Cost::default();
-    let (mut phone, mut next_phone) = (false, now);
+    let (mut phone, mut next_phone, mut asked) = (false, now, false);
     loop {
         // While the phone is out nothing is worked out, written or sent: the clothes keep the shape they have and follow
-        // the bones. The pages of the phone did not turn in runs with this plugin, and this way it leaves the game alone.
+        // the bones.
         host::wait(if phone { PHONE.as_millis() as u32 } else { 0 });
         let now = Instant::now();
         if now >= next_phone {
             next_phone = now + PHONE;
-            let out = settings.phone_rest && host::phone_out();
+            let state = host::phone();
+            if state.is_some() && !asked {
+                asked = true;
+                log.say(&format!("the game says where the phone is, now {}", state.unwrap_or(0)));
+            }
+            let out = settings.phone_rest && state.is_some_and(|s| s > 0);
             if out != phone {
                 phone = out;
                 log.say(if out { "the phone is out, resting" } else { "the phone is away, going on" });

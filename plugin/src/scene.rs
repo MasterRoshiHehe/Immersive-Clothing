@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 use ogc::contact::{Body, Cloth, Radii};
+use ogc::detect::OVER;
 use ogc::math::{V3, v3};
 use ogc::mesh::Mesh;
 use ogc::solver::{Params, Sim, Stats};
@@ -39,11 +40,13 @@ const JUMP: f32 = 0.10;
 const LEAPS: f32 = 4.0;
 /// How far one garment by itself looks for contacts. Two over each other need `Radii::between`.
 const ONE_LAYER: f32 = 0.006;
+/// `Radii::between` where garments only meet at a hem, as a top and a skirt: more room there presses the lower one into the skin.
+const HEM: f32 = 0.007;
 
 /// Answers for the same pose differ a little, which would be seen as trembling. While she stands still an answer is taken
 /// over by a smaller share with every update, down to this one; fully once a bone moves this far in one.
 const CALM: f32 = 0.2;
-const LIVELY: f32 = 0.015;
+const LIVELY: f32 = 0.005;
 /// So many updates in one pose until its answers are good.
 const SETTLED: f32 = 4.0;
 
@@ -52,9 +55,27 @@ pub fn params(iterations: u32, parts: u32) -> Params {
     p.radii.apart = 0.025;
     p.radii.parts = parts;
     p.radii.worn = true;
-    p.radii.between = 0.007;
-    p.radii.rq = 0.007;
+    p.radii.between = 0.010;
+    p.radii.rq = 0.010;
     p
+}
+
+/// How much of the garment most covered lies over or under another one as made, as near as `Radii::between` asks: 0 to 1.
+fn covered(made: &[V3], layer: &[u8]) -> f32 {
+    let cell = |p: V3| [p.x, p.y, p.z].map(|v| (v / OVER).floor() as i32);
+    let mut near = HashMap::<[i32; 3], Vec<usize>>::new();
+    made.iter().enumerate().for_each(|(i, p)| near.entry(cell(*p)).or_default().push(i));
+    let meets: Vec<bool> = (0..made.len()).into_par_iter().map(|i| {
+        let [x, y, z] = cell(made[i]);
+        let other = |&o: &usize| layer[o] != layer[i] && (made[o] - made[i]).norm2() < OVER * OVER;
+        (0..27).any(|k| near.get(&[x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1]).is_some_and(|c| c.iter().any(other)))
+    }).collect();
+    let mut count = HashMap::<u8, (f32, f32)>::new();
+    for (l, m) in layer.iter().zip(meets) {
+        let c = count.entry(*l).or_default();
+        *c = (c.0 + m as u8 as f32, c.1 + 1.0);
+    }
+    count.values().map(|c| c.0 / c.1).fold(0.0, f32::max)
 }
 
 struct Bone {
@@ -87,7 +108,8 @@ pub struct Scene {
     sim: Sim,
     pub targets: Vec<Target>,
     pose: Option<Vec<Trs>>,
-    layers: usize,
+    /// See `covered`.
+    covered: f32,
     /// Updates since she moved.
     still: f32,
     /// Last answer, in the space of the shape as made.
@@ -288,8 +310,15 @@ impl Scene {
             let a = rest.whole(*n).ok_or_else(|| format!("bone {n:08x} is not known"))?;
             Ok(Bone { undo: a.inverse().ok_or("a flat bone")?, made: Trs::of(&a) })
         }).collect::<Result<Vec<_>, String>>()?;
+        let covered = covered(&made, &cloth.layer);
+        said.push(format!("{:.0}% of a garment lies over or under another", covered * 100.0));
         let sim = Sim::new(cloth, &made);
-        Ok(Scene { names, bones, skin_made, skin_hang, moved: vec![V3::ZERO; made.len()], made, hang, body: made_body, sim, targets, pose: None, layers: order.len(), still: 0.0, said, let_go: 0 })
+        Ok(Scene { names, bones, skin_made, skin_hang, moved: vec![V3::ZERO; made.len()], made, hang, body: made_body, sim, targets, pose: None, covered, still: 0.0, said, let_go: 0 })
+    }
+
+    /// Whether she moved in the last update.
+    pub fn lively(&self) -> bool {
+        self.still < 1.0
     }
 
     pub fn points(&self) -> usize {
@@ -306,8 +335,10 @@ impl Scene {
     pub fn step(&mut self, pose: &[Trs], p: &Params) -> Stats {
         assert_eq!(pose.len(), self.bones.len());
         let mut p = *p;
-        if self.layers == 1 {
+        if self.covered == 0.0 {
             (p.radii.rq, p.radii.between) = (ONE_LAYER, p.radii.r);
+        } else if self.covered < 0.5 {
+            (p.radii.rq, p.radii.between) = (p.radii.rq.min(HEM), p.radii.between.min(HEM));
         }
         let first = self.pose.is_none();
         let (from, steps) = match self.pose.take() {

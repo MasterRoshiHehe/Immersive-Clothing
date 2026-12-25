@@ -3,7 +3,7 @@
 //!       `run` ogc-probe.log body.json outfit-NN.bin...     what the test plugin 0.1.0 saved from the running game; the
 //!       (file virtual-size drawable)...                    first outfit gives the meshes, all of them the poses; after
 //!                                                          `with`, files whose clothing bones are as those worn
-//!       `mark` marks.log outfit-NN.bin game-NN.bin       what 0.2.1 and later save at the key for a clip report; also
+//!       `mark` marks.log outfit-NN.bin game-NN.bin [outfit-NN.bin...]  what 0.2.1 and later save at the key for a clip report; also
 //!                                                          measures the meshes as the mod had sent them (`sent`)
 use std::collections::HashMap;
 use std::time::Instant;
@@ -112,8 +112,14 @@ fn mark(a: &[String]) -> Case {
         for (p, at) in s.parts.iter().zip(&s.places) { sent.insert(p.at.points, at.clone()); }
     }
     dump::over(&a[2]);
-    let pose = dump::pose(&a[0], &a[1], names.len());
-    Case { found, data: sk.data, names, poses: vec![pose], more: Vec::new(), sent }
+    // More marks of the same outfit: their poses too, in turn, `WAYS` steps from each to the next.
+    let keys: Vec<Pose> = std::iter::once(&a[1]).chain(&a[3..]).map(|f| dump::pose(&a[0], f, names.len())).collect();
+    let ways = var("WAYS", 10.0) as usize;
+    let mut poses = vec![keys[0].clone()];
+    for k in keys.windows(2).filter(|k| k.len() == 2) {
+        poses.extend((1..=ways).map(|i| k[0].iter().zip(&k[1]).map(|(a, b)| a.toward(b, i as f32 / ways as f32)).collect::<Pose>()));
+    }
+    Case { found, data: sk.data, names, poses, more: Vec::new(), sent }
 }
 
 /// Where `p` meets the faces of `tris` going `way`, at most `most` away, only faces that look the way `n` does.
@@ -366,10 +372,83 @@ fn main() {
         }
         return;
     }
+    if std::env::var("BONES").is_ok() {
+        // How the bones that carry the front go from one mark to the next, against the one that carries most of the back.
+        let main = |v: &Seen, f: &dyn Fn(V3) -> bool| -> Vec<(usize, f32)> {
+            let mut w = HashMap::<usize, f32>::new();
+            for (h, m) in v.shape.hang.iter().zip(&v.shape.made) { if f(*m) { h.iter().for_each(|h| *w.entry(h.0 as usize).or_default() += h.1); } }
+            let mut w: Vec<_> = w.into_iter().collect(); w.sort_by(|a, b| b.1.total_cmp(&a.1)); w
+        };
+        let skin = seen.iter().filter(|s| s.layer == 0).max_by_key(|s| s.shape.made.len()).unwrap();
+        let back = main(skin, &|m| m.y > 0.05 && (0.2..0.35).contains(&m.z))[0].0;
+        for v in seen.iter() {
+            let front = main(v, &|m| m.y < -0.08 && (m.x.abs() - 0.1).abs() < 0.06 && (0.18..0.32).contains(&m.z));
+            if front.is_empty() { continue; }
+            println!("layer {}", v.layer);
+            for (b, w) in front.iter().take(7) {
+                let of = |p: &Pose| { let (r, a) = (bones(&skin.bones, p)[back].matrix(), bones(&v.bones, p)[*b].matrix()); let l = r.inverse().unwrap().after(&a); (l.t * 1e3, l.m[0]) };
+                let all: Vec<_> = c.poses.iter().step_by(var("WAYS", 10.0) as usize).map(of).collect();
+                println!("   {:08x} weight {w:.0}: {}", v.shape.names[*b], all.iter().map(|a| { let (d, r) = (a.0 - all[0].0, (a.1 - all[0].1).norm() * 57.3); format!("{:.1} {:.1} {:.1} mm {r:.1} deg", d.x, d.y, d.z) }).collect::<Vec<_>>().join(" | "));
+            }
+        }
+        return;
+    }
     let mut cover = Vec::new();
     through(&seen.iter().map(|s| s.shape.made.clone()).collect::<Vec<_>>(), &seen, &mut cover);
 
-    let p = scene::params(var("IT", 3.0) as u32, var("PARTS", 4.0) as u32);
+    let mut p = scene::params(var("IT", 3.0) as u32, var("PARTS", 4.0) as u32);
+    if let Ok(mm) = std::env::var("BETWEEN") { let v = mm.parse::<f32>().unwrap() * 1e-3; (p.radii.rq, p.radii.between) = (v, v); }
+    if std::env::var("CLOCK").is_ok() {
+        // As in the running game: frames, updates that take their time, answers that are seen late. The body swings from the
+        // first mark to the last one and back `HZ` times a second.
+        let (dt, took, rest_share, hz) = (1.0 / var("FPS", 30.0), var("TOOK", 0.026), var("REST", 1.0), var("HZ", 2.5));
+        let (a, b) = (&c.poses[0], c.poses.last().unwrap());
+        let real = |t: f32| -> Pose { let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
+        let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, Vec<Vec<V3>>)>::new(), None);
+        let (from, frames) = (var("FROM", 60.0) as i32, var("FRAMES", 20.0) as i32);
+        let (mut sum, mut most, mut all, mut others) = (0.0, 0.0f32, Vec::new(), [0.0f32; 3]);
+        for f in 0..from + frames {
+            let t = f as f32 * dt;
+            // Everything the solver did up to now.
+            while free <= t && used < f {
+                let k = ((free / dt).floor() as i32).max(used + 1);
+                if k > f { break; }
+                let start = free.max(k as f32 * dt);
+                used = k;
+                let known: Vec<_> = (0..3).filter(|i| k - i >= 0).map(|i| (std::time::Duration::from_secs_f32(i as f32 * dt), bones(&slots, &real((k - i) as f32 * dt)))).collect();
+                let by = if std::env::var("FORESEE").is_ok() { (start - k as f32 * dt) + took + took * (1.0 + rest_share) / 2.0 + dt * var("PLUS", 1.0) } else { 0.0 };
+                s.step(&ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(by)), &p);
+                let made = seen.iter().map(|v| {
+                    let mut made = v.shape.made.clone();
+                    let mut from = 0;
+                    if v.layer > 0 { for part in v.shape.parts.iter().take(v.shape.main) {
+                        let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
+                        for (o, q) in made[from..].iter_mut().zip(&s.pack(t).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
+                        from += part.own.len();
+                    } }
+                    made
+                }).collect();
+                waits.push((start + took, made));
+                free = start + took * (1.0 + rest_share);
+            }
+            while waits.first().is_some_and(|w| w.0 <= t) { shown = Some(waits.remove(0).1); }
+            if f < from { continue; }
+            // The bones are drawn `LATE` frames after the ones a script can read.
+            let pose = real(t + var("LATE", 0.0) * dt);
+            let at: Vec<Vec<V3>> = seen.iter().zip(shown.as_ref().unwrap()).map(|(v, made)| {
+                let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                points(&v.shape, made, &m)
+            }).collect();
+            let say = visible(&at, &seen, "clock");
+            let of = |k: &str| say.split(k).nth(1).map_or(0.0, |v| v.split_whitespace().next().unwrap().parse::<f32>().unwrap());
+            let v = of("2 over 3: ");
+            for (o, k) in others.iter_mut().zip(["0 over 1: ", "0 over 2: ", "0 over 3: "]) { *o += of(k) / frames as f32; }
+            all.push(format!("{v:.0}")); sum += v; most = most.max(v);
+            if f + 1 == from + frames { println!("last frame: {}", say.trim()); }
+        }
+        println!("top through jacket, cm2 over 8 sides, frame by frame: {}\nCLOCK mean {:.0} most {most:.0}; skin through 1, 2, 3: {others:.0?}", all.join(" "), sum / frames as f32);
+        return;
+    }
     let mut times = Vec::new();
     let rounds = var("N", c.poses.len() as f32) as usize;
     let every = var("LOOK", 15.0) as usize;
@@ -390,6 +469,8 @@ fn main() {
         times.push(t.elapsed().as_secs_f32() * 1e3);
         if k % every != 0 && k + 1 != rounds { continue; }
         let mut say = format!("pose {k:3}");
+        // LAG=n: the answer for this pose, on the bones as they are n poses later.
+        let pose = &c.poses[(k + var("LAG", 0.0) as usize) % c.poses.len()];
         for kind in (0..3).filter(|k| *k != 1 || !c.sent.is_empty()) {
             let at: Vec<Vec<V3>> = seen.iter().map(|v| {
                 let m: Vec<Aff> = bones(&v.bones, pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
@@ -405,6 +486,7 @@ fn main() {
                         from += part.own.len();
                     }
                 }
+                if let Ok(to) = std::env::var("SAVE") && v.layer > 0 { std::fs::write(format!("{to}-{kind}-{}", v.layer), made.iter().flat_map(|p| [p.x, p.y, p.z]).flat_map(f32::to_le_bytes).collect::<Vec<_>>()).unwrap(); }
                 points(&v.shape, &made, &m)
             }).collect();
             say += ["\n     game", "\n     sent", "\n     ogc "][kind];
@@ -419,6 +501,19 @@ fn main() {
                     say += &format!("\n     layer {}: {} sides over 5 mm longer, {} over 10", v.layer, e.iter().filter(|e| e.0 > 5.0).count(), e.iter().filter(|e| e.0 > 10.0).count());
                     let front = |i: usize| { let m = v.shape.made[i]; m.y < -0.05 && m.x.abs() < 0.2 };
                     for (d, l, a, b) in e.iter().filter(|e| front(e.2)).take(12) { let mm = |i: usize| { let (p, by) = (v.shape.made[i] * 1e3, (x[i] - g[i]) * 1e3); format!("{i} [{:.0} {:.0} {:.0}] went {:.0} {:.0} {:.0}", p.x, p.y, p.z, by.x, by.y, by.z) }; say += &format!("\n       {l:.0} mm + {d:.0}: {} / {}", mm(*a), mm(*b)); }
+                }
+            }
+            if std::env::var("DIFF").is_ok() && kind > 0 {
+                // How far the front of each layer was moved, in the space of the shape as made.
+                for (v, x) in seen.iter().zip(&at).filter(|v| v.0.layer > 0) {
+                    let m: Vec<Aff> = bones(&v.bones, pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                    let g = points(&v.shape, &v.shape.made, &m);
+                    let l: Vec<usize> = (0..x.len()).filter(|&i| { let m = v.shape.made[i]; m.y < -0.08 && (m.x.abs() - 0.1).abs() < 0.06 && (0.18..0.32).contains(&m.z) }).collect();
+                    if l.is_empty() { continue; }
+                    let mut d: Vec<f32> = l.iter().map(|&i| (x[i] - g[i]).norm() * 1e3).collect();
+                    let mid = l.iter().fold(V3::ZERO, |a, &i| a + (x[i] - g[i])) * (1e3 / l.len() as f32);
+                    d.sort_by(f32::total_cmp);
+                    say += &format!("\n     layer {} front, {} points: went half {:.1}, 90% {:.1}, most {:.1} mm, together {:.1} {:.1} {:.1}", v.layer, l.len(), d[d.len() / 2], d[d.len() * 9 / 10], d[d.len() - 1], mid.x, mid.y, mid.z);
                 }
             }
             if std::env::var("NECK").is_ok() && kind > 0 {

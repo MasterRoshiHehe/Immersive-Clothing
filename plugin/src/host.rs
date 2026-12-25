@@ -57,21 +57,18 @@ pub fn wait(ms: u32) {
     }
 }
 
-/// Script only: whether the person played has the phone out. `false` when the game does not say.
-pub fn phone_out() -> bool {
-    let Some(n) = NATIVES.get() else { return false };
-    let ask = |name: u64, with: Option<u64>| unsafe {
+/// Script only: the state of the phone of the person played, above 0 while it is out. `None` when the game does not say.
+pub fn phone() -> Option<i32> {
+    let n = NATIVES.get()?;
+    // A person's handle has two halves, and both have to be given.
+    let ask = |name: u64, with: &[u64]| unsafe {
         (n.begin)(name);
-        if let Some(v) = with {
-            (n.give)(v);
-        }
+        with.iter().for_each(|v| (n.give)(*v));
         let to = (n.call)();
-        if to.is_null() { 0 } else { *to }
+        if to.is_null() { None } else { Some([*to, *to.add(1)]) }
     };
-    match ask(PLAYER_NUMBER, None) {
-        0 => false,
-        who => ask(PHONE_STATE, Some(who)) as u32 as i32 > 0,
-    }
+    let who = ask(PLAYER_NUMBER, &[]).filter(|w| w[0] != 0)?;
+    ask(PHONE_STATE, &who).map(|s| s[0] as u32 as i32)
 }
 
 pub fn player() -> Option<usize> {
