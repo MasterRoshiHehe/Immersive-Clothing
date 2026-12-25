@@ -1,0 +1,15 @@
+[package]
+name = "ogc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rayon = "1"
+
+[profile.test]
+opt-level = 3
+debug-assertions = true
+
+[profile.release]
+debug = 1
+lto = "thin"

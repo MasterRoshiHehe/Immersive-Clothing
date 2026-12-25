@@ -1,0 +1,310 @@
+//! The meshes a person wears, read from the game's memory: shape as made, faces, and the bones each point hangs on.
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use ogc::math::{V3, v3};
+
+use crate::bones::{Made, joaat, records};
+use crate::garment::{BOX, BOX_WORDS, Geometry, HEADER, Model, POSITION, Packing, Piece, drawables};
+use crate::mem::{bytes, pointer, read};
+
+/// Bone numbers and shares of a point, four and four more.
+const BONES: [(u8, u8); 2] = [(20, 16), (21, 17)];
+/// Below this share of clothing bones a piece lies on the skin like paint and counts as skin.
+const CLOTH: f32 = 0.08;
+/// Above this share of the body's shape bones a piece without clothing bones is skin, or as tight as skin.
+const SKIN: f32 = 0.2;
+
+/// Room added to the box of a mesh. No point is moved further than `scene::MOST`.
+const MARGIN: f32 = 0.07;
+/// Whether that is done at all.
+pub static WIDE: AtomicBool = AtomicBool::new(true);
+
+/// One mesh in the game's memory, and how to write its points.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub at: Geometry,
+    pub level: usize,
+    /// The box ours are packed in: the game's own is as tight as the mesh, and points pushed out of it would be cut off.
+    pub packing: Packing,
+    /// The words of our box in the header, then those of the game.
+    pub header: [[u64; BOX_WORDS]; 2],
+    /// The game's own points, in the game's own box.
+    pub own: Vec<u64>,
+    /// Points the game moves by itself, on a coarse sheet named above the bone numbers.
+    pub loose: Vec<bool>,
+}
+
+/// Level 0 of a drawable, all its meshes together, and the parts of every level.
+#[derive(Clone, Debug, Default)]
+pub struct Shape {
+    pub made: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    /// Up to eight bones for each point: number in `names`, share.
+    pub hang: Vec<[(u16, f32); 8]>,
+    pub names: Vec<u32>,
+    pub parts: Vec<Part>,
+    /// Of each part: its points in the shape's own space.
+    pub places: Vec<Vec<V3>>,
+    /// How many of the parts make up `made`. The others show the same piece in more or less detail.
+    pub main: usize,
+    /// Points and faces of the near drawable, when `made` is not from that one: what is seen from close by.
+    pub near: Option<(Vec<V3>, Vec<[u32; 3]>)>,
+}
+
+/// One of a mesh's streams, `size` bytes a point.
+fn stream(g: &Geometry, all: &[u8], slot: u8) -> Option<(Vec<u8>, usize)> {
+    let s = g.streams.iter().find(|s| s.slot == slot)?;
+    let (at, size) = (s.at as usize, s.size as usize);
+    Some((all.get(at..at + size * g.count)?.to_vec(), size))
+}
+
+fn u32s(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    b.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// Faces of a list of meshlets (as in JUNKYARD's part.py, GPL-3): groups of at most 128 points, a list of faces with
+/// 7-bit numbers into the group, and the points of all groups.
+fn faces(b: &[u8], points: usize) -> Option<Vec<[u32; 3]>> {
+    let half = |o: usize| b.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let word = |o: usize| b.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (groups, tris, refs) = (half(0)? as usize, word(4)? as usize, word(8)? as usize);
+    let list = 12 + 16 * groups;
+    let names = list.checked_add(tris.checked_mul(4)?)?;
+    let wide = names + 2 * refs > b.len() || names + 4 * refs <= b.len() && (0..refs).all(|i| word(names + 4 * i).is_some_and(|v| (v as usize) < points));
+    let point = |i: usize| {
+        let v = if wide { word(names + 4 * i)? } else { u32::from(half(names + 2 * i)?) };
+        (i < refs && (v as usize) < points).then_some(v)
+    };
+    // First point and first face of every group are 16-bit and run over.
+    let (mut first, mut at) = (Vec::with_capacity(groups), (0usize, 0usize));
+    for g in 0..groups {
+        let next = |last: usize, low: u16| last + (low as usize).wrapping_sub(last) % 0x1_0000;
+        at = (next(at.0, half(12 + 16 * g + 4)?), next(at.1, half(12 + 16 * g + 6)?));
+        first.push(at);
+    }
+    let mut out = Vec::with_capacity(tris);
+    let mut g = 0;
+    for t in 0..tris {
+        while g + 1 < groups && first[g + 1].1 <= t {
+            g += 1;
+        }
+        let v = word(list + 4 * t)? as usize;
+        let f = first.get(g)?.0;
+        out.push([point(f + (v & 127))?, point(f + (v >> 7 & 127))?, point(f + (v >> 14 & 127))?]);
+    }
+    Some(out)
+}
+
+impl Part {
+    /// What the game has from `BOX` on: its box and its points.
+    pub fn as_was(&self) -> Vec<u64> {
+        [&self.header[1], self.own.as_slice()].concat()
+    }
+
+    /// Whether any point is more than 0.1 mm away, of two lists as `Scene::pack` makes them.
+    pub fn differ(&self, a: &[u64], b: &[u64]) -> bool {
+        let far = |a: u64, b: u64| {
+            let (a, b) = (self.packing.unpack(a), self.packing.unpack(b));
+            (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() > 1e-8
+        };
+        a.iter().zip(b).skip(BOX_WORDS).any(|(a, b)| a != b && far(*a, *b))
+    }
+
+    /// Which points the game moves by itself, as it is now.
+    pub fn loose_now(&self) -> Option<Vec<bool>> {
+        let s = self.at.streams.iter().find(|s| s.slot == 20)?;
+        if s.size != 16 {
+            return Some(vec![false; self.at.count]);
+        }
+        let b = bytes(self.at.points + s.at as usize, 16 * self.at.count)?;
+        Some(b.chunks_exact(16).map(|b| u32s(b).any(|v| v >> 12 != 0)).collect())
+    }
+
+    fn read(g: &Geometry, level: usize, all: &[u8]) -> Option<(Part, Vec<V3>)> {
+        let p = g.streams.iter().find(|s| s.slot == POSITION).filter(|s| s.at as usize == HEADER && s.size == 8)?;
+        let its = Packing::read(all.get(..HEADER)?)?;
+        let packing = its.wider(if WIDE.load(Relaxed) { MARGIN } else { 0.0 });
+        let old: Vec<u64> = all[BOX..HEADER].chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+        let old: [u64; BOX_WORDS] = old.try_into().ok()?;
+        let own: Vec<u64> = all.get(p.at as usize..)?.chunks_exact(8).take(g.count).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+        let loose = match stream(g, all, 20) {
+            Some((b, 16)) => u32s(&b).collect::<Vec<_>>().chunks_exact(4).map(|w| w.iter().any(|v| v >> 12 != 0)).collect(),
+            _ => vec![false; g.count],
+        };
+        let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
+        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose }, at))
+    }
+}
+
+impl Shape {
+    /// A drawable's models. `None` when a mesh of its nearest level is not understood.
+    pub fn read(models: &[Model]) -> Option<Shape> {
+        let mut s = Shape::default();
+        let mut number = HashMap::<u32, u16>::new();
+        for m in models {
+            for g in &m.geometries {
+                let all = bytes(g.points, g.points_len)?;
+                let Some((part, at)) = Part::read(g, m.level, &all) else {
+                    if m.level == 0 { return None } else { continue }
+                };
+                if m.level == 0 {
+                    let from = s.made.len() as u32;
+                    let mut hang = vec![[(0u16, 0.0f32); 8]; g.count];
+                    let mine: Vec<u16> = m.bones.iter().map(|n| *number.entry(*n).or_insert_with(|| { s.names.push(*n); s.names.len() as u16 - 1 })).collect();
+                    let mut any = false;
+                    for (set, (b, w)) in BONES.into_iter().enumerate() {
+                        let (Some((b, size)), Some((w, 4))) = (stream(g, &all, b), stream(g, &all, w)) else { continue };
+                        any = true;
+                        for (v, h) in hang.iter_mut().enumerate() {
+                            for k in 0..4 {
+                                let bone = match size {
+                                    16 => u32::from_le_bytes(b[16 * v + 4 * k..16 * v + 4 * k + 4].try_into().unwrap()) as usize & 0xFFF,
+                                    4 => b[4 * v + k] as usize,
+                                    _ => return None,
+                                };
+                                let share = f32::from(w[4 * v + k]);
+                                if share > 0.0 {
+                                    h[4 * set + k] = (*mine.get(bone)?, share);
+                                }
+                            }
+                        }
+                    }
+                    if !any {
+                        return None;
+                    }
+                    for h in &mut hang {
+                        let sum: f32 = h.iter().map(|h| h.1).sum();
+                        if sum <= 0.0 {
+                            return None;
+                        }
+                        h.iter_mut().for_each(|h| h.1 /= sum);
+                    }
+                    s.hang.extend(hang);
+                    s.made.extend(&at);
+                    s.tris.extend(faces(&bytes(g.meshlets, g.meshlets_len)?, g.count)?.iter().map(|t| t.map(|v| v + from)));
+                }
+                s.main += usize::from(m.level == 0);
+                s.parts.push(part);
+                s.places.push(at);
+            }
+        }
+        (!s.made.is_empty() && !s.tris.is_empty()).then_some(s)
+    }
+
+    /// How much of the shape hangs on bones for which `of` is true.
+    pub fn share(&self, of: impl Fn(u32) -> bool) -> f32 {
+        let on: Vec<bool> = self.names.iter().map(|n| of(*n)).collect();
+        self.hang.iter().flatten().filter(|h| on[h.0 as usize]).map(|h| h.1).sum::<f32>() / self.made.len().max(1) as f32
+    }
+}
+
+/// Shape bones of the body between neck, wrists and ankles. Clothes that hang on nothing else sit as tight as skin.
+const BODY: [&str; 95] = [
+    "L_Calf", "L_Thigh", "L_ThighInner", "L_Quadriceps", "L_Hamstrings", "R_Calf", "R_Thigh", "R_ThighInner", "R_Quadriceps",
+    "R_Hamstrings", "pelvis", "L_Butt", "L_Pelvis", "pelvisFront", "pelvisRear", "pelvisRearLo", "R_Butt", "R_Pelvis",
+    "Stomach_low", "Stomach_L_low", "Stomach_R_low", "Stomach_WeaponTuck", "L_Forearm", "L_Brachioradialis", "L_UpperArm",
+    "L_BicepDefinition", "L_UpperArmLo", "L_DeltoidDefinition", "L_Tricep", "L_Bicep", "L_Clavicle", "L_Armpit",
+    "L_DeltoidMid", "L_DeltoidBack", "L_DeltoidFront", "L_Trapezius", "L_Scapula", "L_Deltoid", "L_Trap", "R_Trap",
+    "R_Forearm", "R_Brachioradialis", "R_UpperArm", "R_BicepDefinition", "R_UpperArmLo", "R_Bicep", "R_Tricep",
+    "R_DeltoidDefinition", "R_Clavicle", "R_Armpit", "R_DeltoidMid", "R_DeltoidFront", "R_DeltoidBack", "R_Scapula",
+    "R_Trapezius", "R_Deltoid", "Spine5", "L_Pectoralis", "L_PectoralisLo", "R_Pectoralis", "R_PectoralisLo", "RearSpine5",
+    "Spine4", "L_Spine4", "R_Spine4", "L_Breast", "L_Bot_Breast", "L_Top_Breast", "Cleavage", "R_Breast", "R_Bot_Breast",
+    "R_Top_Breast", "RearSpine4", "Spine3", "L_Spine3", "L_Spine3Pinch", "R_Spine3", "R_Spine3Pinch", "StomachUpper",
+    "RearSpine3", "Spine2", "L_Spine2", "R_Spine2", "RearSpine2", "Spine1", "L_Spine1", "R_Spine1", "Stomach", "RearSpine1",
+    "Spine0", "L_RearSpine0", "L_Spine0", "R_RearSpine0", "R_Spine0", "RearSpine0",
+];
+
+/// Bra bones follow the breast exactly, so what hangs on them is as tight as skin too.
+const BRA: [&str; 10] = [
+    "Breast01_C", "Breast02_C", "Breast02_I", "Breast02_O", "Breast03_C", "Breast03_I", "Breast03_O", "Breast04_C", "Breast04_I", "Strap01_C",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Is {
+    Skin,
+    Cloth,
+    /// Hair, shoes, jewellery and the like.
+    Other,
+}
+
+/// Everything worn that matters here.
+#[derive(Clone, Debug, Default)]
+pub struct Worn {
+    pub skin: Vec<Shape>,
+    pub cloth: Vec<Shape>,
+    /// Clothing bones as made. They come with the garments.
+    pub bones: Vec<(u32, Made)>,
+    pub said: Vec<String>,
+}
+
+/// The skeletons that come with a drawable: one of its own, and more in a list.
+fn own_bones(drawable: usize) -> Vec<(u32, Made)> {
+    let n = read::<u32>(drawable + 0x9C).filter(|n| *n <= 32).unwrap_or(0) as usize;
+    let list = pointer(drawable + 0xA0);
+    let more = (0..n).filter_map(|i| pointer(list? + 8 * i));
+    pointer(drawable + 0x18).into_iter().chain(more).filter_map(|s| records(s, None)).flatten().collect()
+}
+
+/// A drawable of a piece. The game holds up to three, for near, middle and far, in words 6, 3 and 0 of the piece.
+pub struct Found {
+    pub piece: usize,
+    pub word: usize,
+    pub at: usize,
+    pub models: Vec<Model>,
+    pub bones: Vec<(u32, Made)>,
+}
+
+pub fn find(pieces: &[Piece]) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        for (w, &word) in piece.words.iter().enumerate() {
+            for (_, at, models) in drawables(word) {
+                if !out.iter().any(|f| f.at == at) {
+                    out.push(Found { piece: i, word: w, at, models, bones: own_bones(at) });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `on_person`: the bones of the person's own skeleton. Of each piece the middle drawable is the one worked with: the near
+/// one has two to three times the points for the same shape. The others follow it.
+pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
+    let body: Vec<u32> = BODY.iter().map(|n| joaat(&format!("BM_{n}"))).collect();
+    let bra: Vec<u32> = BRA.iter().flat_map(|n| ["L", "R"].map(|s| joaat(&format!("GM_BRA_{s}_{n}")))).collect();
+    let mut out = Worn::default();
+    for group in found.chunk_by(|a, b| a.piece == b.piece) {
+        let i = group[0].piece;
+        let mut shapes: Vec<(&Found, Shape)> = group.iter().filter_map(|f| match Shape::read(&f.models) {
+            Some(s) => Some((f, s)),
+            None => { out.said.push(format!("piece {i} at {:#x}: a mesh of another kind, left alone", f.at)); None }
+        }).collect();
+        let Some(best) = (0..shapes.len()).min_by_key(|&k| match shapes[k].0.word { 3 => 0, 6 => 1, _ => 2 }) else { continue };
+        let (f, mut shape) = shapes.remove(best);
+        // Clothing bones are the ones a garment brings along that the person does not have.
+        let brought = |n: u32| !on_person.contains_key(&n) && !bra.contains(&n);
+        let (cloth, skin) = (shape.share(brought), shape.share(|n| body.contains(&n) || bra.contains(&n)));
+        let is = if cloth >= CLOTH { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
+        let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
+        for (f, s) in shapes {
+            if f.word == 6 {
+                shape.near = Some((s.made, s.tris));
+            }
+            shape.parts.extend(s.parts);
+            shape.places.extend(s.places);
+        }
+        out.said.push(format!(
+            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game",
+            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0,
+        ));
+        match is {
+            Is::Cloth => out.cloth.push(shape),
+            Is::Skin => out.skin.push(shape),
+            Is::Other => continue,
+        }
+        out.bones.extend(group.iter().flat_map(|f| f.bones.iter().copied()));
+    }
+    out
+}

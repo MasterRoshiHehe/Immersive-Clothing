@@ -1,0 +1,53 @@
+//! OGC cloth contact for the played character of Leonida, as a plugin for ViceHook and VISE.
+pub mod bones;
+pub mod engine;
+pub mod garment;
+pub mod mem;
+pub mod scene;
+pub mod settings;
+pub mod wear;
+#[cfg(windows)]
+mod host;
+#[cfg(windows)]
+mod log;
+#[cfg(windows)]
+mod renderer;
+#[cfg(windows)]
+mod run;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod runner_callback;
+
+/// Called by the loader once the plugin is loaded, outside the loader lock.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "C" fn ViceHookOnLoad() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            if let Err(why) = host::start(script)
+                && let Some(folder) = host::folder()
+            {
+                log::Log::new(&folder).say(&why);
+            }
+        });
+    });
+}
+
+#[cfg(windows)]
+extern "C" fn script() {
+    // A fault of ours must not end the game.
+    let _ = std::panic::catch_unwind(|| run::run());
+    loop {
+        host::wait(60_000);
+    }
+}
+
+/// The calling thread steps back when the game needs the processor.
+pub(crate) fn calm() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}

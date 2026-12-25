@@ -1,0 +1,95 @@
+/* The fake game: a person that wears real clothing files, laid out in memory as the game lays them out, and the
+ * runner's refresh of a point buffer. usage: game.exe seconds (file virtual-size drawable)... */
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+typedef unsigned char u8; typedef unsigned long long u64;
+#define SIZE 0x0B06D000u
+u64 *slot_a, *slot_size, *slot_b; void *original(void) { return 0; }
+volatile long calls; static struct { u64 at, len; long n; } seen[256]; static int kinds; static u8 *base;
+void took(u64 *w, u64 at, u64 len) {
+    if (w[0] != 0x1111 || w[1] != 0x2222 || w[2] != 0x3333) { printf("wrong windows\n"); exit(3); }
+    calls++;
+    for (int i = 0; i < kinds; i++) if (seen[i].at == at && seen[i].len == len) { seen[i].n++; return; }
+    if (kinds < 256) { seen[kinds].at = at; seen[kinds].len = len; seen[kinds++].n = 1; }
+}
+void callback(void);
+__asm__(".intel_syntax noprefix\n.text\n.p2align 4\nfilled:\n test rdx,rdx\n jz 1f\n test r8,r8\n jz 1f\n jmp took\n1: ret\n"
+    ".fill 256,1,0xCC\n.p2align 4\n.globl callback\ncallback:\n push rsi\n push rdi\n sub rsp,0x48\n mov rdi,rcx\n mov rax,[rip+orig]\n call rax\n mov rsi,rax\n"
+    " mov rax,[rdi+0x20]\n test rax,rax\n jz 2f\n mov rax,[rax+0x20]\n test rax,rax\n jz 2f\n mov ecx,[rax+8]\n movzx r8d,word ptr [rax+0xc]\n and r8d,0xfff\n"
+    " imul r8,rcx\n mov rdx,[rax+0x18]\n jmp 3f\n2: xor r8d,r8d\n xor edx,edx\n3: mov rax,[rip+slot_a]\n mov rax,[rax]\n mov [rsp+0x28],rax\n"
+    " mov rcx,[rip+slot_size]\n mov rcx,[rcx]\n mov [rsp+0x30],rcx\n mov r9,[rip+slot_b]\n mov r9,[r9]\n mov [rsp+0x38],r9\n lea rcx,[rsp+0x28]\n call filled\n nop\n"
+    " mov rax,rsi\n add rsp,0x48\n pop rdi\n pop rsi\n ret\n.fill 256,1,0xCC\n.data\norig: .quad original\n.text\n.att_syntax\n");
+static u8 *file_p[16], *mem_p[16]; static u64 len_p[16]; static int files;
+static u8 *read_all(const char *name, u64 *n) { FILE *f = fopen(name, "rb"); if (!f) { printf("no %s\n", name); exit(2); }
+    fseek(f, 0, SEEK_END); *n = ftell(f); rewind(f); u8 *b = malloc(*n); fread(b, 1, *n, f); fclose(f); return b; }
+static unsigned *bone_names; static int bones_all;
+static u8 bone_of(void *s, unsigned name, int *out) { (void)s; for (int i = 0; i < bones_all; i++) if (bone_names[i] == name) { *out = i; return 1; } return 0; }
+/* What vi_body does to a jacket over a top: takes the ties to the game's own cloth sheet out. */
+static int untie(u8 *b, u64 n) { int k = 0; for (u64 o = 0; o + 16 <= n; o += 4) { unsigned *v = (unsigned *)(b + o); if (v[3] >> 12 == 0xB2100) { for (int i = 0; i < 4; i++) v[i] &= 0xFFF; k++; } } return k; }
+static void *room(size_t n) { return VirtualAlloc(0, n + 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+static u8 *load(const char *name, u64 virt) {
+    FILE *f = fopen(name, "rb"); if (!f) { printf("no %s\n", name); exit(2); }
+    fseek(f, 0, SEEK_END); u64 n = ftell(f); rewind(f);
+    u8 *v = room(virt), *p = room(n - virt); fread(v, 1, virt, f); fread(p, 1, n - virt, f); fclose(f);
+    file_p[files] = malloc(n - virt); memcpy(file_p[files], p, n - virt); mem_p[files] = p; len_p[files++] = n - virt;
+    for (u64 o = 0; o + 8 <= virt; o += 8) { u64 *q = (u64 *)(v + o);
+        if (*q >= 0x50000000 && *q < 0x50000000 + virt) *q = (u64)v + *q - 0x50000000;
+        else if (*q >= 0x60000000 && *q < 0x60000000 + n - virt) *q = (u64)p + *q - 0x60000000; }
+    return v;
+}
+int main(int argc, char **argv) {
+    setvbuf(stdout, 0, _IONBF, 0);
+    base = VirtualAlloc(0, SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    u8 *at = base + 0x9B1CC0, *thunk = base + 0x9B1D00; at[0] = 0xE9; *(int *)(at + 1) = (int)(thunk - at - 5);
+    thunk[0] = 0xFF; thunk[1] = 0x25; *(void **)(thunk + 6) = (void *)callback;
+    slot_a = (u64 *)(base + 0x9E1DAC0); slot_size = slot_a + 1; slot_b = slot_a + 2; *slot_a = 0x1111; *slot_size = 0x2222; *slot_b = 0x3333;
+    u64 *person = room(4096), *handler = room(4096), *look = room(4096), *skel = room(4096), *data = room(4096);
+    u8 *pieces = room(65536); int n = (argc - 3) / 3; u64 size;
+    /* The skeleton and its poses: see person.py. */
+    u8 *b = read_all(argv[2], &size); unsigned own = *(unsigned *)b, all = ((unsigned *)b)[1], poses = ((unsigned *)b)[2];
+    u8 *rec = room(own * 80), *par = room(own * 2), *mats = room(own * 64), *pose = room(all * 0x62 + 0x60), *q = b + 16;
+    memcpy(rec, q, own * 80); q += own * 80; memcpy(par, q, own * 2); q += own * 2; bone_names = (unsigned *)q; bones_all = all; q += all * 4;
+    memcpy(mats, q, own * 64); q += own * 64;
+    /* As in the game, the matrices that undo each bone's place are at +0x30, and +0x38 holds something else. */
+    float *inv = room(own * 64);
+    for (unsigned i = 0; i < own; i++) {
+        float *m = (float *)(mats + 64 * i), *o = inv + 16 * i, c[3][3], det = 0;
+        for (int r = 0; r < 3; r++) for (int s = 0; s < 3; s++) c[r][s] = m[4 * ((r + 1) % 3) + (s + 1) % 3] * m[4 * ((r + 2) % 3) + (s + 2) % 3] - m[4 * ((r + 1) % 3) + (s + 2) % 3] * m[4 * ((r + 2) % 3) + (s + 1) % 3];
+        for (int s = 0; s < 3; s++) det += m[s] * c[0][s];
+        for (int r = 0; r < 3; r++) for (int s = 0; s < 3; s++) o[4 * r + s] = c[s][r] / det;
+        for (int s = 0; s < 3; s++) o[12 + s] = -(m[12] * o[s] + m[13] * o[4 + s] + m[14] * o[8 + s]);
+    }
+    data[5] = (u64)rec; data[6] = (u64)inv; data[7] = (u64)rec; data[8] = (u64)par; data[14] = own;
+    for (unsigned i = 0; i < all; i++) ((short *)(pose + all * 0x60 + 0x30))[i] = i;
+    u8 *sk = base + 0x4E258A0; sk[0] = 0x48; sk[1] = 0xB8; *(void **)(sk + 2) = skel; sk[10] = 0xC3;
+    u8 *bo = base + 0x746E0; bo[0] = 0x48; bo[1] = 0xB8; *(void **)(bo + 2) = bone_of; bo[10] = 0xFF; bo[11] = 0xE0;
+    skel[0] = (u64)pose; skel[3] = (u64)data; skel[0x198 / 8] = (u64)data;
+    ((int *)skel)[0x1D0 / 4] = own; ((int *)skel)[0x1D4 / 4] = ((int *)skel)[0x1D8 / 4] = all;
+    for (int i = 0; i < n; i++) { if (i == n - 1) *(u8 **)(pieces + i * 0x50 + 48) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); *(u8 **)(pieces + i * 0x50 + 24) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); }
+    person[0x28 / 8] = (u64)handler; handler[0x150 / 8] = (u64)look; *(int *)((u8 *)look + 0x28) = n - 1; look[0x30 / 8] = (u64)pieces;
+    *(void **)(base + 0x0AB56E38) = person;
+    HMODULE host = LoadLibraryA("ViceHook.dll"); ((void (*)(void *))GetProcAddress(host, "setBase"))(base);
+    void (*tick)(void) = (void *)GetProcAddress(host, "tick");
+    HMODULE m = LoadLibraryA("ogc-cloth.asi"); if (!m) { printf("not loaded %lu\n", GetLastError()); return 4; }
+    ((void (*)(void))GetProcAddress(m, "ViceHookOnLoad"))();
+    ULONGLONG start = GetTickCount64(), end = start + atoi(argv[1]) * 1000ull, half = start + atoi(argv[1]) * 550ull, off = start + atoi(argv[1]) * 850ull;
+    LARGE_INTEGER hz, a, z; QueryPerformanceFrequency(&hz); double most = 0, sum = 0; long ticks = 0, slow = 0; int switched = 0, untied = 0;
+    while (GetTickCount64() < end) {
+        /* A pose a frame, at 60 frames a second. */
+        unsigned k = (GetTickCount64() - start) / 16 % poses; memcpy(pose + (all + 1) * 0x30, q + (u64)k * all * 0x30, all * 0x30);
+        QueryPerformanceCounter(&a); tick(); QueryPerformanceCounter(&z);
+        double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (ms > 1) slow++;
+        Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;
+        if (!untied && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
+        if (!switched && GetTickCount64() > off) { switched = 1; int moved = 0; for (int i = 0; i < files; i++) moved += memcmp(file_p[i], mem_p[i], len_p[i]) != 0;
+            printf("files with moved points before switching off: %d of %d\n", moved, files);
+            FILE *f = fopen("ogc-cloth/ogc-cloth.ini", "w"); fprintf(f, "enabled=0\n"); fclose(f); } }
+    int back = 0; for (int i = 0; i < files; i++) back += memcmp(file_p[i], mem_p[i], len_p[i]) == 0;
+    printf("after switching off, files with their own points: %d of %d\n", back, files);
+    printf("the script's turn: %.3f ms on average, %.2f at most, %ld of %ld over 1 ms\n", sum / ticks, most, slow, ticks);
+    printf("refresh calls %ld, of %d ranges\n", calls, kinds);
+    for (int i = 0; i < kinds; i++) printf("  %llx %llu: %ld\n", seen[i].at, seen[i].len, seen[i].n);
+    fflush(stdout); ExitProcess(0);
+}
