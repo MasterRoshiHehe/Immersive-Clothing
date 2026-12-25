@@ -27,7 +27,7 @@ pub fn place(file: &str) {
 fn section(log: &str, file: &str) -> String {
     let n: usize = file.rsplit("outfit-").next().unwrap()[..2].parse().unwrap();
     let t = std::fs::read_to_string(log).unwrap();
-    let t = &t[t.find(&format!("Z outfit {n}\n")).unwrap() + 3..];
+    let t = &t[t.rfind(&format!("Z outfit {n}\n")).unwrap() + 3..];
     t[..t.find("Z outfit ").unwrap_or(t.len())].to_owned()
 }
 

@@ -2,6 +2,7 @@
 pub mod bones;
 pub mod engine;
 pub mod garment;
+pub mod mark;
 pub mod mem;
 pub mod scene;
 pub mod settings;

@@ -197,8 +197,13 @@ impl Now<'_> {
         Some(self.plane4([a, b, p, q], [1.0 - s, s, t - 1.0, -t], -by / d))
     }
 
+    /// Contact radius of two parts: layers over each other keep further apart than a garment from itself.
+    fn r(&self, a: u32, b: u32) -> f32 {
+        if self.layer(a) == self.layer(b) { self.k.r } else { self.k.between }
+    }
+
     fn plane4(&self, v: [u32; 4], w: [f32; 4], dir: V3) -> Contact {
-        Contact { kind: Kind::Plane, n: 4, v, w, r: self.k.r, dir, off: 0.0, fade: 1.0 }
+        Contact { kind: Kind::Plane, n: 4, v, w, r: self.k.between, dir, off: 0.0, fade: 1.0 }
     }
 
     /// From this distance to the skin on a contact is known, before it does anything.
@@ -262,7 +267,7 @@ impl Detector {
 
     pub fn detect(&mut self, c: &Cloth, x: &[V3], body: Option<&Body>, k: &Radii) -> Detected {
         let m = &c.mesh;
-        assert!(k.rq >= k.r && k.gamma_p > 0.0 && k.gamma_p < 0.5 && k.parts > 0);
+        assert!(k.rq >= k.r.max(k.between) && k.gamma_p > 0.0 && k.gamma_p < 0.5 && k.parts > 0);
         self.tris.par_iter_mut().chain(&mut self.edges).enumerate().for_each(|(i, (b, ids))| {
             if i < c.layers { b.refit(|i| tri_box(m, x, ids[i] as usize)) } else { b.refit(|i| edge_box(m, x, ids[i] as usize)) }
         });
@@ -421,7 +426,7 @@ impl Detector {
                         }
                         min = min.min(d);
                         tris.push((t, d));
-                        if d >= k.r {
+                        if d >= now.r(v, tv[0]) {
                             return;
                         }
                         let edge = |i: u8| m.tri_edges[t as usize][i as usize] as usize;
@@ -440,7 +445,7 @@ impl Detector {
                         };
                         if inside {
                             out.push(Contact {
-                                kind: Kind::Vf, n, v: [v, face[0], face[1], face[2]], w: [0.0; 4], r: k.r, dir: V3::ZERO, off: 0.0, fade: 1.0,
+                                kind: Kind::Vf, n, v: [v, face[0], face[1], face[2]], w: [0.0; 4], r: now.r(v, tv[0]), dir: V3::ZERO, off: 0.0, fade: 1.0,
                             });
                         }
                     });
@@ -454,7 +459,7 @@ impl Detector {
     fn edges(&mut self, now: &Now, turn: (usize, usize), tangled: &[u32]) {
         let (c, m, x, k) = (now.c, now.m, now.x, now.k);
         // Nothing further than this is looked for, so it also is what the bound may count on.
-        let start: Vec<f32> = self.known.ee.iter().map(|e| k.rq.min(e.0 * WIDER).max(k.r)).collect();
+        let start: Vec<f32> = self.known.ee.iter().map(|e| k.rq.min(e.0 * WIDER).max(k.r.max(k.between))).collect();
         for (mine, groups) in self.edge_groups.iter().enumerate() {
             search(groups, 1, turn, &mut self.known.ee, |g, ids, near, all| {
                 let whole = around(ids.iter().map(|&e| edge_box(m, x, e as usize)));
@@ -488,8 +493,8 @@ impl Detector {
                             }
                         }
                         min = min.min(d);
-                        *near = near.min(min.max(k.r));
-                        if d >= k.r || o < e {
+                        *near = near.min(min.max(k.r.max(k.between)));
+                        if d >= now.r(ev[0], ov[0]) || o < e {
                             return;
                         }
                         let ok = |f: SegFeat, other: &[u32; 2], at: V3| match f {
@@ -509,7 +514,7 @@ impl Detector {
                         let eps = 1e-3 * (rb - ra).norm2() * (rq - rp).norm2();
                         let y = if eps > 0.0 { (across / eps).min(1.0) } else { 1.0 };
                         out.push(((i.0, i.1, j.0, j.1), Contact {
-                            kind: Kind::Ee, n: 4, v: [ev[0], ev[1], ov[0], ov[1]], w: [0.0; 4], r: k.r, dir: V3::ZERO, off: 0.0, fade: y * (2.0 - y),
+                            kind: Kind::Ee, n: 4, v: [ev[0], ev[1], ov[0], ov[1]], w: [0.0; 4], r: now.r(ev[0], ov[0]), dir: V3::ZERO, off: 0.0, fade: y * (2.0 - y),
                         }));
                     });
                     (min, out)

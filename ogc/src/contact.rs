@@ -17,7 +17,9 @@ use crate::mesh::Mesh;
 pub struct Radii {
     /// Contact radius between cloth.
     pub r: f32,
-    /// Query radius, at least `r`.
+    /// Contact radius between different layers.
+    pub between: f32,
+    /// Query radius, at least `r` and `between`.
     pub rq: f32,
     /// Distance cloth keeps from the body.
     pub body: f32,
@@ -46,7 +48,7 @@ pub struct Radii {
 
 impl Default for Radii {
     fn default() -> Self {
-        Radii { r: 0.002, rq: 0.006, body: 0.002, body_depth: 0.04, layer_depth: 0.02, gamma_p: 0.45, own: true, stitch: 0.004, apart: 0.004, parts: 1, worn: false, least: 0.0, tucked: 0.0 }
+        Radii { r: 0.002, between: 0.002, rq: 0.006, body: 0.002, body_depth: 0.04, layer_depth: 0.02, gamma_p: 0.45, own: true, stitch: 0.004, apart: 0.004, parts: 1, worn: false, least: 0.0, tucked: 0.0 }
     }
 }
 

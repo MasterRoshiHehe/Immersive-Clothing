@@ -128,6 +128,7 @@ fn through(at: &[Vec<V3>], seen: &[Seen], cover: &mut Vec<Vec<Vec<bool>>>) -> Ve
     use rayon::prelude::*;
     let faces: Vec<Vec<([V3; 3], V3)>> = seen.iter().zip(at).map(|(s, x)| s.shape.tris.iter().zip(&s.flip).map(|(t, f)| { let c = t.map(|v| x[v as usize]); (c, (c[1] - c[0]).cross(c[2] - c[0]).normalized() * *f) }).collect()).collect();
     let made = cover.is_empty();
+    let shift = var("SHIFT", 0.0) * 1e-3;
     let mut out: Vec<((usize, usize), usize, usize, f32)> = Vec::new();
     let mut n_ = 0;
     for (a, s) in seen.iter().enumerate() {
@@ -135,7 +136,8 @@ fn through(at: &[Vec<V3>], seen: &[Seen], cover: &mut Vec<Vec<Vec<bool>>>) -> Ve
         for (t, f) in s.shape.tris.iter().zip(&faces[a]) { for v in t { n[*v as usize] = n[*v as usize] + f.1; } }
         for (b, over) in seen.iter().enumerate().filter(|(_, o)| o.layer > s.layer) {
             if made {
-                let c = (0..n.len()).into_par_iter().map(|v| { let w = n[v].normalized(); meets(at[a][v] - w * 0.004, w, REACH, w, &faces[b]).is_some() }).collect();
+                let front = std::env::var("FRONT").is_ok();
+                let c = (0..n.len()).into_par_iter().map(|v| { let w = n[v].normalized(); let q = at[a][v]; (!front || q.x.abs() < 0.17 && q.y < -0.02 && (0.02..0.36).contains(&q.z)) && meets(at[a][v] - w * 0.004, w, REACH, w, &faces[b]).is_some() }).collect();
                 cover.push(vec![c]);
                 continue;
             }
@@ -143,8 +145,9 @@ fn through(at: &[Vec<V3>], seen: &[Seen], cover: &mut Vec<Vec<Vec<bool>>>) -> Ve
             n_ += 1;
             let deep: Vec<f32> = (0..n.len()).into_par_iter().filter(|&v| c[v]).filter_map(|v| {
                 let w = n[v].normalized();
-                if meets(at[a][v], w, REACH, w, &faces[b]).is_some() { return None; }
-                meets(at[a][v], -w, REACH, w, &faces[b]).filter(|d| *d > 0.0002)
+                let q = at[a][v] + w * shift;
+                if meets(q, w, REACH, w, &faces[b]).is_some() { return None; }
+                meets(q, -w, REACH, w, &faces[b]).filter(|d| *d > 0.0002)
             }).collect();
             if std::env::var("WHERE").is_ok() {
                 // By place as made (5 cm steps up, side, front or back) with how many were covered there.
@@ -300,6 +303,11 @@ fn main() {
                     let m = s.made(v);
                     say += &format!("\n       {v} made {:.2} {:.2} {:.2}, kept off {:.1}, game {:.0}, now {:.1}, moved {:.0}, loose rim {}", m.x, m.y, m.z, cloth.body_r[v] * 1e3, h(s.target()[v]), h(x[v]), (x[v] - s.target()[v]).norm() * 1e3, cloth.crossed[v]);
                 }
+            }
+            if std::env::var("FRONT").is_ok() {
+                let mut d: Vec<f32> = v.iter().zip(&d).filter(|(v, _)| { let q = s.target()[**v]; q.x.abs() < 0.17 && q.y < -0.02 && (0.02..0.36).contains(&q.z) }).map(|v| *v.1).collect();
+                d.sort_by(f32::total_cmp);
+                if !d.is_empty() { say += &format!("\n     layer {} at the chest's front moved: half {:.1}, 95% {:.1}, most {:.1} mm, {} points", l + 1, d[d.len() / 2], d[d.len() * 95 / 100], d[d.len() - 1], d.len()); }
             }
             d.sort_by(f32::total_cmp);
             say += &format!("\n     layer {} moved: half {:.1}, 95% {:.1}, most {:.1} mm; {idle} of {} over 10 mm without skin at them", l + 1, d[d.len() / 2], d[d.len() * 95 / 100], d[d.len() - 1], d.len());

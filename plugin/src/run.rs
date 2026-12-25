@@ -12,8 +12,10 @@ use crate::renderer::Renderer;
 use crate::settings::File;
 use crate::wear::{Part, WIDE};
 
-/// An outfit must stay this long before it is taken on.
+/// An outfit must stay this long before it is taken on, and
 const STILL: Duration = Duration::from_millis(1_500);
+/// this long on the figure that shows it while clothes are chosen.
+const SHOWN: Duration = Duration::from_millis(300);
 /// After a change of person, a load or a pause: hands off for this long.
 const QUIET: Duration = Duration::from_secs(8);
 /// A frame longer than this was a pause.
@@ -21,6 +23,14 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// Poses are not given more often than this.
 const BEAT: Duration = Duration::from_millis(14);
 const LOOK: Duration = Duration::from_millis(250);
+const LOOK_SHOWN: Duration = Duration::from_millis(100);
+/// Times after an outfit was taken on at which its meshes are shown whole, not only their points. What others changed in
+/// them before the graphics card had a copy, such as the marks vi_body takes out of a jacket, else never gets there.
+const WHOLE: [Duration; 6] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(7), Duration::from_secs(12)];
+/// How often to look whether the phone is out, and how long to stay away each time while it is.
+const PHONE: Duration = Duration::from_millis(100);
+/// The key for a clip report, Scroll Lock.
+const MARK: i32 = 0x91;
 const REPORT: Duration = Duration::from_secs(60);
 
 /// A mesh of ours in the game, and what we last put there.
@@ -72,6 +82,12 @@ struct Outfit {
     running: bool,
     failed: bool,
     turn: usize,
+    since: Instant,
+    /// How many of the times in `WHOLE` are over, and the meshes still to be shown for the last one.
+    shown: usize,
+    whole: VecDeque<usize>,
+    /// Bones by name with their slots.
+    named: Vec<(u32, usize)>,
 }
 
 #[derive(Default)]
@@ -104,29 +120,65 @@ pub fn run() -> ! {
     // Meshes that were left with our points in them. If they are still there later, they get their own back first.
     let mut left: Vec<Mesh> = Vec::new();
     let mut again = 0;
+    let mut figure: Option<host::Figure> = None;
+    let mut key = false;
+    let (tell_mark, marks) = std::sync::mpsc::channel::<String>();
+    let mut player = None;
     let mut cost = Cost::default();
+    let (mut phone, mut next_phone) = (false, now);
     loop {
-        host::wait(0);
+        // While the phone is out nothing is worked out, written or sent: the clothes keep the shape they have and follow
+        // the bones. The pages of the phone did not turn in runs with this plugin, and this way it leaves the game alone.
+        host::wait(if phone { PHONE.as_millis() as u32 } else { 0 });
         let now = Instant::now();
-        let person = host::player();
+        if now >= next_phone {
+            next_phone = now + PHONE;
+            let out = settings.phone_rest && host::phone_out();
+            if out != phone {
+                phone = out;
+                log.say(if out { "the phone is out, resting" } else { "the phone is away, going on" });
+            }
+        }
+        if phone {
+            last = now;
+            continue;
+        }
+        let played = host::player();
         let paused = now - last > PAUSE;
         last = now;
+        let swapped = player.is_some() && played.is_some() && played != player;
+        player = played.or(player);
+        let look = now >= next_look;
+        // While clothes are chosen another person wears them. Only one of the two is worked on, so that no mesh both wear is
+        // ever written for two shapes.
+        figure = match played {
+            Some(p) if look => host::Figure::find(p, figure),
+            Some(_) => figure.filter(host::Figure::there),
+            None => None,
+        };
+        let person = figure.map(|f| f.person).or(played);
         let changed = outfit.as_ref().is_some_and(|o| person != Some(o.person));
-        if paused || changed || person.is_none() {
-            if changed && outfit.is_some() {
+        if paused || changed || swapped || person.is_none() {
+            if swapped {
                 log.say("another person is played, hands off");
             }
             // Its memory may be gone: nothing is written there any more.
             if (changed || person.is_none()) && let Some(o) = outfit.take() {
+                if o.running {
+                    o.tell(&log, &mut cost);
+                }
                 left.extend(o.meshes.into_iter().filter(|m| m.ours));
             }
-            (seen, quiet) = (None, now + if changed || person.is_none() { QUIET } else { STILL });
+            let rest = if swapped || person.is_none() { QUIET } else if paused { STILL } else { Duration::ZERO };
+            (seen, quiet) = (None, quiet.max(now + rest));
+            next_look = now;
             continue;
         }
         let Some(person) = person.filter(|_| now >= quiet) else { continue };
+        let still = if figure.is_some() { SHOWN } else { STILL };
 
-        if now >= next_look {
-            next_look = now + LOOK;
+        if look {
+            next_look = now + if figure.is_some() { LOOK_SHOWN } else { LOOK };
             if let Some(new) = file.read(&folder) {
                 log.say(&format!("{new:?}"));
                 settings = new;
@@ -163,12 +215,12 @@ pub fn run() -> ! {
             if look != seen {
                 (seen, since) = (look, now);
             } else if let Some((_, worn)) = &seen
-                && outfit.is_none() && settings.enabled && now - since > STILL && !refused.contains(worn)
+                && outfit.is_none() && settings.enabled && now - since > still && !refused.contains(worn)
                 && let Some(at) = host::skeleton(person)
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {
                 let engine = Engine::start(worn.clone(), s, pool.clone());
-                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), running: false, failed: false, turn: 0 });
+                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new() });
             }
         }
 
@@ -176,7 +228,7 @@ pub fn run() -> ! {
         if let Some(ready) = o.engine.ready() {
             let said = ready.and_then(|r| { let said = r.said.join("\n  "); o.bind(r).map(|()| said) });
             match said {
-                Ok(said) => { log.say(&format!("outfit taken on\n  {said}")); o.engine.tune(settings.iterations, settings.parts); o.running = true }
+                Ok(said) => { log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
                 Err(why) => { log.say(&format!("this outfit is left as it is\n  {why}")); o.failed = true; if !o.running { refused.push(o.worn.clone()) } }
             }
         }
@@ -195,10 +247,21 @@ pub fn run() -> ! {
                 o.order.push_back(i);
             }
         }
+        if o.shown < WHOLE.len() && now - o.since > WHOLE[o.shown] {
+            o.shown += 1;
+            o.whole = (0..o.meshes.len()).collect();
+        }
         // As many meshes as fit into the time allowed for one frame, the others in the next ones.
         let t = Instant::now();
         let mut sent = false;
-        while let Some(i) = o.order.pop_front() {
+        while let Some(i) = o.whole.pop_front() {
+            let m = &o.meshes[i];
+            sent = true;
+            if m.same() && !renderer.show(host::base(), m.part.at.points, m.part.at.points_len) || t.elapsed().as_secs_f32() * 1e3 >= settings.budget {
+                break;
+            }
+        }
+        while t.elapsed().as_secs_f32() * 1e3 < settings.budget && let Some(i) = o.order.pop_front() {
             let Some(q) = o.waiting[i].take() else { continue };
             let m = &mut o.meshes[i];
             sent = true;
@@ -214,14 +277,19 @@ pub fn run() -> ! {
                 o.failed = true;
                 break;
             }
-            if t.elapsed().as_secs_f32() * 1e3 >= settings.budget {
-                break;
-            }
         }
         if sent {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             (cost.sends, cost.sum, cost.most) = (cost.sends + 1, cost.sum + ms, cost.most.max(ms));
         }
+        marks.try_iter().for_each(|m| log.say(&m));
+        let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(MARK) } < 0;
+        if down && !std::mem::replace(&mut key, down) && let Some(s) = crate::bones::Skeleton::read(o.skeleton) {
+            let (worn, own, named) = (o.worn.clone(), o.meshes.iter().map(|m| m.part.clone()).collect::<Vec<_>>(), o.named.clone());
+            let (folder, tell) = (folder.clone(), tell_mark.clone());
+            std::thread::spawn(move || { crate::calm(); let _ = tell.send(crate::mark::keep(&worn, s, &own, &named, &folder)); });
+        }
+        key = down;
         if now >= report {
             report = now + REPORT;
             o.engine.tune(settings.iterations, settings.parts);
@@ -243,6 +311,8 @@ impl Outfit {
             let on = made.parent.and_then(slot).ok_or_else(|| format!("bone {n:08x} and the one it hangs on are not there"))?;
             Ok(Source::On(on, made.local))
         }).collect::<Result<Vec<_>, String>>()?;
+        self.named = r.names.iter().zip(&from).filter_map(|(n, s)| match s { Source::Slot(s) => Some((*n, *s)), Source::On(..) => None }).collect();
+        self.since = Instant::now();
         self.meshes = r.parts.into_iter().map(|p| Mesh { now: p.as_was(), part: p, ours: false }).collect();
         self.waiting = vec![None; self.meshes.len()];
         self.engine.bones(from);

@@ -28,6 +28,10 @@ static unsigned *bone_names; static int bones_all;
 static u8 bone_of(void *s, unsigned name, int *out) { (void)s; for (int i = 0; i < bones_all; i++) if (bone_names[i] == name) { *out = i; return 1; } return 0; }
 /* What vi_body does to a jacket over a top: takes the ties to the game's own cloth sheet out. */
 static int untie(u8 *b, u64 n) { int k = 0; for (u64 o = 0; o + 16 <= n; o += 4) { unsigned *v = (unsigned *)(b + o); if (v[3] >> 12 == 0xB2100) { for (int i = 0; i < 4; i++) v[i] &= 0xFFF; k++; } } return k; }
+static void *skels[2], *people[2]; static int choosing, asked;
+static void *skeleton_of(void *p) { return p == people[1] ? skels[1] : skels[0]; }
+static u8 screen_open(void *at, unsigned short n, unsigned name) { asked++; return at && n && name == 0x4CE02008 && choosing; }
+static void hook(u8 *at, void *to) { at[0] = 0x48; at[1] = 0xB8; *(void **)(at + 2) = to; at[10] = 0xFF; at[11] = 0xE0; }
 static void *room(size_t n) { return VirtualAlloc(0, n + 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
 static u8 *load(const char *name, u64 virt) {
     FILE *f = fopen(name, "rb"); if (!f) { printf("no %s\n", name); exit(2); }
@@ -45,7 +49,7 @@ int main(int argc, char **argv) {
     u8 *at = base + 0x9B1CC0, *thunk = base + 0x9B1D00; at[0] = 0xE9; *(int *)(at + 1) = (int)(thunk - at - 5);
     thunk[0] = 0xFF; thunk[1] = 0x25; *(void **)(thunk + 6) = (void *)callback;
     slot_a = (u64 *)(base + 0x9E1DAC0); slot_size = slot_a + 1; slot_b = slot_a + 2; *slot_a = 0x1111; *slot_size = 0x2222; *slot_b = 0x3333;
-    u64 *person = room(4096), *handler = room(4096), *look = room(4096), *skel = room(4096), *data = room(4096);
+    u64 *person = room(8192), *handler = room(4096), *look = room(4096), *skel = room(4096), *data = room(4096);
     u8 *pieces = room(65536); int n = (argc - 3) / 3; u64 size;
     /* The skeleton and its poses: see person.py. */
     u8 *b = read_all(argv[2], &size); unsigned own = *(unsigned *)b, all = ((unsigned *)b)[1], poses = ((unsigned *)b)[2];
@@ -63,24 +67,36 @@ int main(int argc, char **argv) {
     }
     data[5] = (u64)rec; data[6] = (u64)inv; data[7] = (u64)rec; data[8] = (u64)par; data[14] = own;
     for (unsigned i = 0; i < all; i++) ((short *)(pose + all * 0x60 + 0x30))[i] = i;
-    u8 *sk = base + 0x4E258A0; sk[0] = 0x48; sk[1] = 0xB8; *(void **)(sk + 2) = skel; sk[10] = 0xC3;
+    /* The figure that shows clothes: a second person with a skeleton of its own, who wears the very same meshes. */
+    u64 *figure = person + 512, *skel2 = room(4096); u8 *pose2 = room(all * 0x62 + 0x60); memcpy(pose2, pose, all * 0x62 + 0x60);
+    skels[0] = skel; skels[1] = skel2; people[0] = person; people[1] = figure; hook(base + 0x4E258A0, skeleton_of); hook(base + 0x6E5D0, screen_open);
+    u64 *list = room(4096), *screens = room(4096); int *turns = room(4096); turns[0] = 0x80000001; turns[1] = 0;
+    list[0] = (u64)person; ((int *)list)[2] = 4096; ((int *)list)[3] = 2; list[5] = (u64)turns; ((unsigned *)list)[12] = 0x80000000; *(void **)(base + 0x0ABB6918) = list;
+    screens[4] = (u64)list; *(short *)(screens + 5) = 1; *(void **)(base + 0x0999ABD8) = screens;
+    person[4] = figure[4] = (u64)data; *((u8 *)person + 0x30) = *((u8 *)figure + 0x30) = 3; *(int *)((u8 *)person + 0x34) = *(int *)((u8 *)figure + 0x34) = 1;
     u8 *bo = base + 0x746E0; bo[0] = 0x48; bo[1] = 0xB8; *(void **)(bo + 2) = bone_of; bo[10] = 0xFF; bo[11] = 0xE0;
     skel[0] = (u64)pose; skel[3] = (u64)data; skel[0x198 / 8] = (u64)data;
     ((int *)skel)[0x1D0 / 4] = own; ((int *)skel)[0x1D4 / 4] = ((int *)skel)[0x1D8 / 4] = all;
     for (int i = 0; i < n; i++) { if (i == n - 1) *(u8 **)(pieces + i * 0x50 + 48) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); *(u8 **)(pieces + i * 0x50 + 24) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); }
-    person[0x28 / 8] = (u64)handler; handler[0x150 / 8] = (u64)look; *(int *)((u8 *)look + 0x28) = n - 1; look[0x30 / 8] = (u64)pieces;
+    memcpy(skel2, skel, 4096); skel2[0] = (u64)pose2; figure[0x28 / 8] = (u64)handler; person[0x28 / 8] = (u64)handler; handler[0x150 / 8] = (u64)look; *(int *)((u8 *)look + 0x28) = n - 1; look[0x30 / 8] = (u64)pieces;
     *(void **)(base + 0x0AB56E38) = person;
     HMODULE host = LoadLibraryA("ViceHook.dll"); ((void (*)(void *))GetProcAddress(host, "setBase"))(base);
     void (*tick)(void) = (void *)GetProcAddress(host, "tick");
     HMODULE m = LoadLibraryA("ogc-cloth.asi"); if (!m) { printf("not loaded %lu\n", GetLastError()); return 4; }
     ((void (*)(void))GetProcAddress(m, "ViceHookOnLoad"))();
     ULONGLONG start = GetTickCount64(), end = start + atoi(argv[1]) * 1000ull, half = start + atoi(argv[1]) * 550ull, off = start + atoi(argv[1]) * 850ull;
-    LARGE_INTEGER hz, a, z; QueryPerformanceFrequency(&hz); double most = 0, sum = 0; long ticks = 0, slow = 0; int switched = 0, untied = 0;
+    LARGE_INTEGER hz, a, z; QueryPerformanceFrequency(&hz); double most = 0, sum = 0; long ticks = 0, slow = 0; int switched = 0, untied = 0, phone = 0; ULONGLONG since = 0; long calls_out = 0, calls_back = -1, calls_then = 0; double most_out = 0;
+    void (*setPhone)(int) = (void *)GetProcAddress(host, "setPhone"); int (*wrong)(void) = (void *)GetProcAddress(host, "wrongAsks");
     while (GetTickCount64() < end) {
         /* A pose a frame, at 60 frames a second. */
-        unsigned k = (GetTickCount64() - start) / 16 % poses; memcpy(pose + (all + 1) * 0x30, q + (u64)k * all * 0x30, all * 0x30);
+        unsigned k = (GetTickCount64() - start) / 16 % poses; memcpy(pose + (all + 1) * 0x30, q + (u64)k * all * 0x30, all * 0x30); memcpy(pose2 + (all + 1) * 0x30, q + (u64)((k + poses / 2) % poses) * all * 0x30, all * 0x30);
+        double at_ = (GetTickCount64() - start) / (atoi(argv[1]) * 1000.0); int show = at_ > .15 && at_ < .3; if (show != choosing) { choosing = show; turns[1] = show ? 0x80000005 : 0; printf("%.1f s: figure %s\n", (GetTickCount64() - start) / 1e3, show ? "there" : "gone"); }
+        /* The phone is out for a while: half a second after that, nothing may be sent, and afterwards it has to go on. */
+        int out = at_ > .5 && at_ < .65; if (out != phone) { phone = out; setPhone(out ? 9 : -1); since = GetTickCount64(); if (!out) printf("while the phone was out: %ld refreshes, %.4f ms of script a frame at most\n", calls - calls_out, most_out); printf("%.1f s: phone %s\n", (GetTickCount64() - start) / 1e3, out ? "out" : "away"); }
+        if (phone && GetTickCount64() - since < 500) { calls_out = calls; most_out = 0; } if (!phone && calls_back < 0 && since && GetTickCount64() - since > 3000) { calls_back = calls - calls_then; printf("in 3 s after the phone: %ld refreshes\n", calls_back); } if (phone) calls_then = calls;
+        if (at_ > .7 && asked >= 0) { asked = -1000000000; keybd_event(0x91, 0, 0, 0); }
         QueryPerformanceCounter(&a); tick(); QueryPerformanceCounter(&z);
-        double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (ms > 1) slow++;
+        double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (phone && ms > most_out) most_out = ms; if (ms > 1) slow++;
         Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;
         if (!untied && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
         if (!switched && GetTickCount64() > off) { switched = 1; int moved = 0; for (int i = 0; i < files; i++) moved += memcmp(file_p[i], mem_p[i], len_p[i]) != 0;
@@ -89,6 +105,7 @@ int main(int argc, char **argv) {
     int back = 0; for (int i = 0; i < files; i++) back += memcmp(file_p[i], mem_p[i], len_p[i]) == 0;
     printf("after switching off, files with their own points: %d of %d\n", back, files);
     printf("the script's turn: %.3f ms on average, %.2f at most, %ld of %ld over 1 ms\n", sum / ticks, most, slow, ticks);
+    printf("wrong native calls %d\n", wrong());
     printf("refresh calls %ld, of %d ranges\n", calls, kinds);
     for (int i = 0; i < kinds; i++) printf("  %llx %llu: %ld\n", seen[i].at, seen[i].len, seen[i].n);
     fflush(stdout); ExitProcess(0);

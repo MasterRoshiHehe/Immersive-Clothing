@@ -10,6 +10,9 @@ use crate::garment::Piece;
 use crate::scene::{Scene, params};
 use crate::wear::{Part, find, read_worn};
 
+/// Meshes that are only seen from further away get new points once in so many updates.
+const FAR: u32 = 6;
+
 /// Where a bone's place comes from: its slot in the game's list, or, for one the person lacks, the bone it hangs on.
 #[derive(Clone, Copy, Debug)]
 pub enum Source {
@@ -164,6 +167,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
     }));
     let mut sources: Vec<Source> = Vec::new();
     let mut last: Vec<Vec<u64>> = scene.targets.iter().map(Scene::unmoved).collect();
+    let mut round = 0;
     loop {
         let all = {
             let mut d = s.desk();
@@ -186,7 +190,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
         let stats = scene.step(&pose, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
-        for (i, t) in scene.targets.iter().enumerate() {
+        for (i, t) in scene.targets.iter().enumerate().filter(|t| !t.1.part.far || round % FAR == 0) {
             let (q, c) = scene.pack(t);
             cut += c;
             if t.part.differ(&q, &last[i]) {
@@ -194,6 +198,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
                 answer.push((i, q));
             }
         }
+        round += 1;
         let took = clock.elapsed();
         let ms = took.as_secs_f32() * 1e3;
         let mut d = s.desk();
@@ -210,7 +215,7 @@ fn work(s: &Shared, worn: &[Piece], skeleton: Skeleton) {
         (l.updates, l.sum_ms, l.most_ms) = (l.updates + 1, l.sum_ms + ms, l.most_ms.max(ms));
         (l.contacts, l.tangled, l.cut) = (stats.contacts, stats.tangled, cut);
         drop(d);
-        // Rests for half as long as it worked.
-        std::thread::sleep(took / 2);
+        // Rests for as long as it worked: the answer is kept in the space of the shape as made and holds until the next one.
+        std::thread::sleep(took);
     }
 }

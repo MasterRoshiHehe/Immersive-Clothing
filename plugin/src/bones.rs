@@ -163,6 +163,15 @@ pub fn records(at: usize, count: Option<usize>) -> Option<Vec<(u32, Made)>> {
         .collect()
 }
 
+/// The blocks of memory a list of records is made of, for a copy of it.
+pub fn blocks(at: usize, take: &mut dyn FnMut(usize, usize)) {
+    let Some(n) = read::<u16>(at + 0x70).map(usize::from).filter(|n| (1..=2048).contains(n)) else { return };
+    take(at, 0x80);
+    for (o, size) in [(0x28, RECORD), (0x30, 64), (0x40, 2)] {
+        if let Some(list) = pointer(at + o) { take(list, n * size) }
+    }
+}
+
 /// How far the records are from the matrices +0x30 of the same list, which undo each bone's place as made in the space of
 /// the whole. `None` when something cannot be read.
 pub fn check(at: usize, all: &[(u32, Made)], rest: &Rest) -> Option<f32> {
@@ -215,6 +224,13 @@ impl Skeleton {
     pub fn slot(&self, bone: i32) -> Option<usize> {
         let at = self.places + self.slots * 0x60 + 0x30 + usize::try_from(bone).ok()? * 2;
         read::<i16>(at).filter(|s| *s >= 0 && (*s as usize) < self.slots).map(|s| s as usize)
+    }
+
+    /// The blocks of memory it is made of, for a copy of it.
+    pub fn blocks(&self, take: &mut dyn FnMut(usize, usize)) {
+        take(self.at, 0x400);
+        take(self.places, self.slots * 0x60 + 0x60 + 2 * read::<i32>(self.at + 0x1D4).unwrap_or(0).clamp(0, 4096) as usize);
+        blocks(self.data, take);
     }
 
     /// Where all bones are now, in the person's space, by slot. What `one` makes of.

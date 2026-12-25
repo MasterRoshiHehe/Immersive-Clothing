@@ -13,11 +13,13 @@ pub struct Settings {
     pub budget: f32,
     /// Whether the boxes the meshes keep their points in may be made wider.
     pub wide: bool,
+    /// Whether it rests while the phone is out.
+    pub phone_rest: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true }
+        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true, phone_rest: true }
     }
 }
 
@@ -35,6 +37,8 @@ budget=0.3
 ; Each mesh keeps its points in a box. 1 makes the box wider while the mod is on, so that nothing is cut off. If clothes
 ; look torn or are in a wrong place, set this to 0 (then enabled to 0 and back to 1).
 wide=1
+; 1 rests while the phone is out: the clothes keep their shape and follow the body, nothing is worked out or sent.
+phone_rest=1
 ";
 
 impl Settings {
@@ -48,6 +52,7 @@ impl Settings {
                 "iterations" => s.iterations = v.clamp(1.0, 30.0) as u32,
                 "parts" => s.parts = v.clamp(1.0, 32.0) as u32,
                 "wide" => s.wide = v != 0.0,
+                "phone_rest" => s.phone_rest = v != 0.0,
                 "budget" => s.budget = v.clamp(0.05, 5.0),
                 _ => {}
             }

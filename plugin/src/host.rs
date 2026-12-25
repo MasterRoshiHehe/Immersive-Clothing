@@ -10,7 +10,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GetProcAddress,
 };
 
-use crate::mem::{pointer, read};
+use crate::mem::{bytes, pointer, read};
 
 /// PE time stamp of the 1.0.2.1 game program, as `getGameVersion` gives it.
 const GAME_BUILD: u32 = 1_794_606_036;
@@ -20,6 +20,29 @@ const SWITCH_BUSY: usize = 0x0A95_15A0;
 const SKELETON_OF: usize = 0x04E2_58A0;
 const BONE_OF_NAME: usize = 0x0007_46E0;
 
+/// The game's list of its open screens, the question whether one is, and the name of the one for clothes and shops.
+const SCREENS: usize = 0x0999_ABD8;
+const SCREEN_OPEN: usize = 0x0006_E5D0;
+const CLOTHES: u32 = 0x4CE0_2008;
+/// The game's list of all people.
+const PEOPLE: usize = 0x0ABB_6918;
+/// In a person: the model it was made from, what kind of thing it is, and flags with whether it is seen as the lowest.
+const MODEL: usize = 0x20;
+const KIND: usize = 0x30;
+const PERSON: u8 = 3;
+
+/// Natives: the player's number, and what a person does with a phone (9 while it is out, below 0 without one).
+const PLAYER_NUMBER: u64 = 0x6471_F11F_F69D_8A77;
+const PHONE_STATE: u64 = 0xA056_7FFC_02A3_0D36;
+
+/// The loader's way to call the game's own script functions.
+struct Natives {
+    begin: unsafe extern "C" fn(u64),
+    give: unsafe extern "C" fn(u64),
+    call: unsafe extern "C" fn() -> *const u64,
+}
+
+static NATIVES: OnceLock<Natives> = OnceLock::new();
 static WAIT: OnceLock<unsafe extern "C" fn(u32)> = OnceLock::new();
 static BASE: OnceLock<usize> = OnceLock::new();
 
@@ -34,8 +57,79 @@ pub fn wait(ms: u32) {
     }
 }
 
+/// Script only: whether the person played has the phone out. `false` when the game does not say.
+pub fn phone_out() -> bool {
+    let Some(n) = NATIVES.get() else { return false };
+    let ask = |name: u64, with: Option<u64>| unsafe {
+        (n.begin)(name);
+        if let Some(v) = with {
+            (n.give)(v);
+        }
+        let to = (n.call)();
+        if to.is_null() { 0 } else { *to }
+    };
+    match ask(PLAYER_NUMBER, None) {
+        0 => false,
+        who => ask(PHONE_STATE, Some(who)) as u32 as i32 > 0,
+    }
+}
+
 pub fn player() -> Option<usize> {
     (read::<u8>(base() + SWITCH_BUSY) == Some(0)).then(|| pointer(base() + PLAYER)).flatten()
+}
+
+/// Script only: whether the screen on which clothes are chosen is open.
+fn choosing() -> bool {
+    let list = || {
+        let all = pointer(base() + SCREENS)?;
+        Some((pointer(all + 0x20)?, read::<u16>(all + 0x28).filter(|n| *n > 0)?))
+    };
+    let f: unsafe extern "system" fn(usize, u16, u32) -> u8 = unsafe { std::mem::transmute(base() + SCREEN_OPEN) };
+    list().is_some_and(|(at, n)| unsafe { f(at, n, CLOTHES) != 0 })
+}
+
+/// The figure that shows the clothes while they are chosen: a second person of the player's own model. How it is told apart
+/// is VICBBE's work (`is_shop_preview` and `for_each_live_human_ped`, GPL-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Figure {
+    pub person: usize,
+    /// Its turn number in the game's list, which changes when its place is given to somebody else.
+    turn: (usize, u32),
+    model: usize,
+}
+
+impl Figure {
+    /// Script only. `old` stays as long as it is there.
+    pub fn find(player: usize, old: Option<Figure>) -> Option<Figure> {
+        if !choosing() {
+            return None;
+        }
+        if let Some(f) = old.filter(|f| f.person != player && f.there() && f.seen()) {
+            return Some(f);
+        }
+        let model = pointer(player + MODEL)?;
+        let list = pointer(base() + PEOPLE)?;
+        let (first, size, n) = (pointer(list)?, read::<u32>(list + 8)? as usize, read::<u32>(list + 0xC)? as usize);
+        let (turns, mask) = (pointer(list + 0x28).or_else(|| read(list + 0x28))?, read::<u32>(list + 0x30)?);
+        if size == 0 || n > 2048 {
+            return None;
+        }
+        let all = bytes(turns, 4 * n)?;
+        all.chunks_exact(4).enumerate().filter_map(|(i, t)| {
+            let t = u32::from_le_bytes(t.try_into().unwrap());
+            let f = Figure { person: first + i * size, turn: (turns + 4 * i, t), model };
+            (mask & !t == 0 && f.person != player && f.there()).then_some(f)
+        }).find(Figure::seen)
+    }
+
+    /// Still the same person.
+    pub fn there(&self) -> bool {
+        read(self.turn.0) == Some(self.turn.1) && read(self.person + MODEL) == Some(self.model) && read(self.person + KIND) == Some(PERSON)
+    }
+
+    fn seen(&self) -> bool {
+        read::<u32>(self.person + KIND + 4).is_some_and(|f| f & 1 != 0)
+    }
 }
 
 /// Script only.
@@ -88,6 +182,9 @@ pub fn start(script: extern "C" fn()) -> Result<(), String> {
                 let register: Register = unsafe { std::mem::transmute(get(b"scriptRegister\0")?) };
                 let _ = WAIT.set(unsafe { std::mem::transmute(get(b"scriptWait\0")?) });
                 let _ = BASE.set(base);
+                if let (Ok(b), Ok(g), Ok(c)) = (get(b"nativeInit\0"), get(b"nativePush64\0"), get(b"nativeCall\0")) {
+                    let _ = NATIVES.set(unsafe { Natives { begin: std::mem::transmute(b), give: std::mem::transmute(g), call: std::mem::transmute(c) } });
+                }
                 unsafe { register(module, script) };
                 return Ok(());
             }

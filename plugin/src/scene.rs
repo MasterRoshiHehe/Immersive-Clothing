@@ -25,14 +25,17 @@ const CAUGHT: f32 = 0.008;
 const SHIN: f32 = -0.7;
 /// Steps from the shape as made to the one of the moment.
 const WAY: usize = 30;
-/// A pose this much further than the last one, for one update, is a jump: the way there is taken in steps too.
-const JUMP: f32 = 0.05;
+/// A pose this much further than the last one, for one update, is a jump: the way there is taken in steps too, but never
+/// in more than `LEAPS`. Every step takes as long as an update, and a late answer makes the next jump longer.
+const JUMP: f32 = 0.10;
+const LEAPS: f32 = 4.0;
 
 pub fn params(iterations: u32, parts: u32) -> Params {
     let mut p = Params { iterations, gamma_e: 0.1, ..Default::default() };
     p.radii.apart = 0.025;
     p.radii.parts = parts;
     p.radii.worn = true;
+    p.radii.between = 0.004;
     p
 }
 
@@ -256,7 +259,7 @@ impl Scene {
         let (from, steps) = match self.pose.take() {
             Some(last) => {
                 // Walking through the world moves nothing here: places are in the person's own space.
-                let n = (Self::far(&last, pose) / JUMP).ceil().clamp(1.0, WAY as f32) as usize;
+                let n = (Self::far(&last, pose) / JUMP).ceil().clamp(1.0, LEAPS) as usize;
                 (last, n)
             }
             None => {
@@ -268,7 +271,6 @@ impl Scene {
                 (all.iter().map(|b| Trs::of(&by.after(&b.matrix()))).collect(), WAY)
             }
         };
-        
         let mut stats = Stats::default();
         for k in 1..=steps {
             let at: Vec<Trs> = if k == steps { pose.to_vec() } else { from.iter().zip(pose).map(|(a, b)| a.toward(b, k as f32 / steps as f32)).collect() };

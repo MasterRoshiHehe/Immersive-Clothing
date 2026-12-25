@@ -33,6 +33,8 @@ pub struct Part {
     pub own: Vec<u64>,
     /// Points the game moves by itself, on a coarse sheet named above the bone numbers.
     pub loose: Vec<bool>,
+    /// Only seen from further away.
+    pub far: bool,
 }
 
 /// Level 0 of a drawable, all its meshes together, and the parts of every level.
@@ -133,7 +135,7 @@ impl Part {
             _ => vec![false; g.count],
         };
         let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
-        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose }, at))
+        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0 }, at))
     }
 }
 
@@ -239,11 +241,15 @@ pub struct Worn {
 }
 
 /// The skeletons that come with a drawable: one of its own, and more in a list.
-fn own_bones(drawable: usize) -> Vec<(u32, Made)> {
+pub fn skeletons(drawable: usize) -> Vec<usize> {
     let n = read::<u32>(drawable + 0x9C).filter(|n| *n <= 32).unwrap_or(0) as usize;
     let list = pointer(drawable + 0xA0);
     let more = (0..n).filter_map(|i| pointer(list? + 8 * i));
-    pointer(drawable + 0x18).into_iter().chain(more).filter_map(|s| records(s, None)).flatten().collect()
+    pointer(drawable + 0x18).into_iter().chain(more).collect()
+}
+
+fn own_bones(drawable: usize) -> Vec<(u32, Made)> {
+    skeletons(drawable).into_iter().filter_map(|s| records(s, None)).flatten().collect()
 }
 
 /// A drawable of a piece. The game holds up to three, for near, middle and far, in words 6, 3 and 0 of the piece.
@@ -288,9 +294,12 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         let (cloth, skin) = (shape.share(brought), shape.share(|n| body.contains(&n) || bra.contains(&n)));
         let is = if cloth >= CLOTH { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
-        for (f, s) in shapes {
+        for (f, mut s) in shapes {
             if f.word == 6 {
                 shape.near = Some((s.made, s.tris));
+            }
+            if f.word == 0 {
+                s.parts.iter_mut().for_each(|p| p.far = true);
             }
             shape.parts.extend(s.parts);
             shape.places.extend(s.places);
