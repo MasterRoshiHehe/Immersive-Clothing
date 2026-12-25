@@ -96,6 +96,15 @@ struct Cost {
     points: usize,
     sum: f64,
     most: f64,
+    /// What the longest one did: meshes shown again, meshes written, and the share of its time the thread really ran.
+    longest: (u32, u32, f64),
+}
+
+/// Ticks of the clock and those this thread ran. When the second is much less, Windows had something else to do.
+fn ticks() -> (u64, u64) {
+    let mut ran = 0;
+    unsafe { windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut ran) };
+    (unsafe { std::arch::x86_64::_rdtsc() }, ran)
 }
 
 pub fn run() -> ! {
@@ -253,10 +262,11 @@ pub fn run() -> ! {
         }
         // As many meshes as fit into the time allowed for one frame, the others in the next ones.
         let t = Instant::now();
-        let mut sent = false;
+        let begun = if o.whole.is_empty() && o.order.is_empty() { None } else { Some(ticks()) };
+        let (mut whole, mut put) = (0, 0);
         while let Some(i) = o.whole.pop_front() {
             let m = &o.meshes[i];
-            sent = true;
+            whole += 1;
             if m.same() && !renderer.show(host::base(), m.part.at.points, m.part.at.points_len) || t.elapsed().as_secs_f32() * 1e3 >= settings.budget {
                 break;
             }
@@ -264,7 +274,7 @@ pub fn run() -> ! {
         while t.elapsed().as_secs_f32() * 1e3 < settings.budget && let Some(i) = o.order.pop_front() {
             let Some(q) = o.waiting[i].take() else { continue };
             let m = &mut o.meshes[i];
-            sent = true;
+            put += 1;
             cost.points += q.len();
             if !m.same() {
                 log.say(&format!("mesh {i} was changed by somebody else, starting over"));
@@ -278,9 +288,13 @@ pub fn run() -> ! {
                 break;
             }
         }
-        if sent {
+        if let Some(from) = begun.filter(|_| whole + put > 0) {
             let ms = t.elapsed().as_secs_f64() * 1e3;
-            (cost.sends, cost.sum, cost.most) = (cost.sends + 1, cost.sum + ms, cost.most.max(ms));
+            (cost.sends, cost.sum) = (cost.sends + 1, cost.sum + ms);
+            if ms > cost.most {
+                let to = ticks();
+                (cost.most, cost.longest) = (ms, (whole, put, (to.1 - from.1) as f64 / (to.0 - from.0).max(1) as f64));
+            }
         }
         marks.try_iter().for_each(|m| log.say(&m));
         let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(MARK) } < 0;
@@ -324,8 +338,8 @@ impl Outfit {
         let (l, c) = (self.engine.load(), std::mem::take(cost));
         log.say(&format!(
             "{} updates of {:.1} ms on average, {:.1} at most; {} contacts, {} points on a wrong side, {} at the edge of a box; \
-             sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most",
-            l.updates, l.sum_ms / l.updates.max(1) as f32, l.most_ms, l.contacts, l.tangled, l.cut, c.sends, c.points, c.sum / f64::from(c.sends.max(1)), c.most,
+             sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it)",
+            l.updates, l.sum_ms / l.updates.max(1) as f32, l.most_ms, l.contacts, l.tangled, l.cut, c.sends, c.points, c.sum / f64::from(c.sends.max(1)), c.most, c.longest.0, c.longest.1, c.longest.2 * 100.0,
         ));
     }
 

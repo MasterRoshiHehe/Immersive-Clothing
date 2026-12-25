@@ -23,19 +23,37 @@ const MOST: f32 = 0.06;
 const CAUGHT: f32 = 0.008;
 /// What ends below this height (as made, the hips are at 0) is a shoe: many points, and nothing over it to cut into.
 const SHIN: f32 = -0.7;
+/// Made further under the skin than this, a point belongs to a lid: hidden faces that close a neck, a waist or a sleeve on
+/// the inside. No cloth to be brought out from there.
+const LID: f32 = 0.03;
+/// The edge of a lid is hidden too when it was made this far under the skin and the cloth it hangs on is turned inwards.
+/// Otherwise it is the hem itself.
+const HIDDEN: f32 = 0.006;
+/// Skin pushes what is less than about this far under it.
+const REACH: f32 = 0.05;
 /// Steps from the shape as made to the one of the moment.
 const WAY: usize = 30;
 /// A pose this much further than the last one, for one update, is a jump: the way there is taken in steps too, but never
 /// in more than `LEAPS`. Every step takes as long as an update, and a late answer makes the next jump longer.
 const JUMP: f32 = 0.10;
 const LEAPS: f32 = 4.0;
+/// How far one garment by itself looks for contacts. Two over each other need `Radii::between`.
+const ONE_LAYER: f32 = 0.006;
+
+/// Answers for the same pose differ a little, which would be seen as trembling. While she stands still an answer is taken
+/// over by a smaller share with every update, down to this one; fully once a bone moves this far in one.
+const CALM: f32 = 0.2;
+const LIVELY: f32 = 0.015;
+/// So many updates in one pose until its answers are good.
+const SETTLED: f32 = 4.0;
 
 pub fn params(iterations: u32, parts: u32) -> Params {
     let mut p = Params { iterations, gamma_e: 0.1, ..Default::default() };
     p.radii.apart = 0.025;
     p.radii.parts = parts;
     p.radii.worn = true;
-    p.radii.between = 0.004;
+    p.radii.between = 0.007;
+    p.radii.rq = 0.007;
     p
 }
 
@@ -69,6 +87,9 @@ pub struct Scene {
     sim: Sim,
     pub targets: Vec<Target>,
     pose: Option<Vec<Trs>>,
+    layers: usize,
+    /// Updates since she moved.
+    still: f32,
     /// Last answer, in the space of the shape as made.
     pub moved: Vec<V3>,
     pub said: Vec<String>,
@@ -102,6 +123,29 @@ fn lay(s: &Shape, w: &Welded) -> Vec<V3> {
     let near = Body::new(near.first.len(), &near.tris, &near.first.iter().map(|&i| points[i]).collect::<Vec<_>>());
     let own = Body::new(at.len(), &w.tris, &at);
     at.par_iter().zip(&own.vert_n).map(|(p, n)| near.alike(*p, *n, NEAR).unwrap_or(*p)).collect()
+}
+
+/// The points of a garment's lids. `under`: height of each point over the skin as made.
+fn hidden(tris: &[[u32; 3]], at: &[V3], under: &[f32], skin: &Body) -> Vec<usize> {
+    let (mut lid, mut hem) = (vec![false; at.len()], vec![false; at.len()]);
+    let out: Vec<f32> = tris.par_iter().map(|t| {
+        let [a, b, c] = t.map(|v| at[v as usize]);
+        let n = skin.nearest((a + b + c) / 3.0, 0.2).map_or(V3::ZERO, |n| n.1);
+        (b - a).cross(c - a).normalized().dot(n)
+    }).collect();
+    // The game draws a face from the side it is wound for, the same one for a whole mesh.
+    let side = out.iter().sum::<f32>().signum();
+    for (t, out) in tris.iter().zip(&out) {
+        let of = if t.iter().any(|&v| under[v as usize] < -LID) { &mut lid } else if out * side > 0.0 { &mut hem } else { continue };
+        t.iter().for_each(|&v| of[v as usize] = true);
+    }
+    let edge = |v: usize| lid[v] && under[v] >= -LID && under[v] < -HIDDEN && !hem[v];
+    // A lid that hangs on the hem itself holds it open, unless the skin would push the lid out.
+    let mut all: Vec<bool> = (0..at.len()).map(|v| edge(v) || lid[v] && under[v] < -LID && under[v] > -REACH).collect();
+    for t in tris.iter().filter(|t| t.iter().any(|&v| edge(v as usize))) {
+        t.iter().filter(|v| under[**v as usize] < -LID).for_each(|&v| all[v as usize] = true);
+    }
+    (0..at.len()).filter(|&v| all[v]).collect()
 }
 
 /// Order from the skin outwards: `b` before `a` when `a` lies over `b` in more places than under it.
@@ -196,9 +240,14 @@ impl Scene {
             return Err("too many layers".into());
         }
         let (mut made, mut hang, mut tris, mut layer, mut targets) = (Vec::new(), Hang::new(), Vec::new(), Vec::new(), Vec::new());
+        // Points nothing is to push.
+        let mut lids = Vec::<usize>::new();
         for (l, &g) in order.iter().enumerate() {
             let (s, w, from) = (&worn.cloth[g], &welded[g], made.len() as u32);
             take(s, w, &laid[g], &mut names, &mut made, &mut hang);
+            // Past the rim of the skin, where a part of it is left out, nothing is under it.
+            let under: Vec<f32> = laid[g].par_iter().map(|p| made_body.nearest(*p, 0.1).map_or(0.0, |(q, n, d)| { let h = (*p - q).dot(n); if h.abs() > 0.9 * d { h } else { 0.0 } })).collect();
+            lids.extend(hidden(&w.tris, &laid[g], &under, &made_body).into_iter().map(|v| v + from as usize));
             tris.extend(w.tris.iter().map(|t| t.map(|v| v + from)));
             layer.resize(made.len(), l as u8);
             let mut at = 0;
@@ -230,16 +279,17 @@ impl Scene {
         cloth.learn(&made_body, &Radii { stitch: 0.004, least: 0.0015, tucked: 0.015, ..Default::default() });
         // Clothes that cut into each other as made are not meant to.
         cloth.skip.fill(0);
+        lids.iter().for_each(|&v| (cloth.body_r[v], cloth.skip[v]) = (0.0, !0));
         said.push(format!(
-            "{} points of clothes, {} of skin, {} bones, {} holds between sheets, {} points in folds as made",
-            made.len(), skin_made.len(), names.len(), cloth.stitches.len(), cloth.crossed.iter().filter(|c| **c).count(),
+            "{} points of clothes, {} of skin, {} bones, {} holds between sheets, {} points in folds as made, {} of lids",
+            made.len(), skin_made.len(), names.len(), cloth.stitches.len(), cloth.crossed.iter().filter(|c| **c).count(), lids.len(),
         ));
         let bones = names.iter().map(|n| {
             let a = rest.whole(*n).ok_or_else(|| format!("bone {n:08x} is not known"))?;
             Ok(Bone { undo: a.inverse().ok_or("a flat bone")?, made: Trs::of(&a) })
         }).collect::<Result<Vec<_>, String>>()?;
         let sim = Sim::new(cloth, &made);
-        Ok(Scene { names, bones, skin_made, skin_hang, moved: vec![V3::ZERO; made.len()], made, hang, body: made_body, sim, targets, pose: None, said, let_go: 0 })
+        Ok(Scene { names, bones, skin_made, skin_hang, moved: vec![V3::ZERO; made.len()], made, hang, body: made_body, sim, targets, pose: None, layers: order.len(), still: 0.0, said, let_go: 0 })
     }
 
     pub fn points(&self) -> usize {
@@ -255,6 +305,10 @@ impl Scene {
     /// One update for the bones as they are now.
     pub fn step(&mut self, pose: &[Trs], p: &Params) -> Stats {
         assert_eq!(pose.len(), self.bones.len());
+        let mut p = *p;
+        if self.layers == 1 {
+            (p.radii.rq, p.radii.between) = (ONE_LAYER, p.radii.r);
+        }
         let first = self.pose.is_none();
         let (from, steps) = match self.pose.take() {
             Some(last) => {
@@ -271,6 +325,9 @@ impl Scene {
                 (all.iter().map(|b| Trs::of(&by.after(&b.matrix()))).collect(), WAY)
             }
         };
+        let lively = if first { 1.0 } else { (Self::far(&from, pose) / LIVELY).min(1.0) };
+        self.still = (self.still + 1.0) * (1.0 - lively);
+        let share = (SETTLED / self.still.max(SETTLED)).max(CALM).max(lively);
         let mut stats = Stats::default();
         for k in 1..=steps {
             let at: Vec<Trs> = if k == steps { pose.to_vec() } else { from.iter().zip(pose).map(|(a, b)| a.toward(b, k as f32 / steps as f32)).collect() };
@@ -286,9 +343,9 @@ impl Scene {
             self.sim.follow(&place(&hang, &self.made));
             self.let_go();
             self.sim.vel.fill(V3::ZERO);
-            stats = self.sim.step(Some(&self.body), p);
+            stats = self.sim.step(Some(&self.body), &p);
             if k == steps {
-                self.take_back(&hang);
+                self.take_back(&hang, share);
             }
         }
         self.pose = Some(pose.to_vec());
@@ -307,13 +364,14 @@ impl Scene {
         back.iter().for_each(|&v| self.sim.x[v as usize] = self.sim.target()[v as usize]);
     }
 
-    /// The answer in the space of the shape as made: it stays right while the bones move on.
-    fn take_back(&mut self, hang: &[Aff]) {
-        self.moved = hang.par_iter().zip(&self.made).zip(&self.sim.x).with_min_len(512).map(|((a, m), x)| {
+    /// The answer in the space of the shape as made: it stays right while the bones move on. `share` of the way to it.
+    fn take_back(&mut self, hang: &[Aff], share: f32) {
+        self.moved = hang.par_iter().zip(&self.made).zip(&self.sim.x).zip(&self.moved).with_min_len(512).map(|(((a, m), x), last)| {
             let by = *x - a.point(*m);
             let len = by.norm();
             let by = if len > MOST { by * (MOST / len) } else { by };
-            a.undo_way(by).filter(|b| b.is_finite() && b.norm() < 2.0 * MOST).unwrap_or(V3::ZERO)
+            let new = a.undo_way(by).filter(|b| b.is_finite() && b.norm() < 2.0 * MOST).unwrap_or(V3::ZERO);
+            *last + (new - *last) * share
         }).collect();
     }
 

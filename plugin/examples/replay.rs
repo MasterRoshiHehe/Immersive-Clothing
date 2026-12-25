@@ -3,6 +3,8 @@
 //!       `run` ogc-probe.log body.json outfit-NN.bin...     what the test plugin 0.1.0 saved from the running game; the
 //!       (file virtual-size drawable)...                    first outfit gives the meshes, all of them the poses; after
 //!                                                          `with`, files whose clothing bones are as those worn
+//!       `mark` marks.log outfit-NN.bin game-NN.bin       what 0.2.1 and later save at the key for a clip report; also
+//!                                                          measures the meshes as the mod had sent them (`sent`)
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -50,7 +52,7 @@ fn var(n: &str, d: f32) -> f32 { std::env::var(n).map_or(d, |v| v.parse().unwrap
 type Pose = Vec<Trs>;
 
 /// What is worn, the person's bones as made, the name of every slot, and all poses by slot.
-struct Case { found: Vec<Found>, data: usize, names: Vec<u32>, poses: Vec<Pose>, more: Vec<Found> }
+struct Case { found: Vec<Found>, data: usize, names: Vec<u32>, poses: Vec<Pose>, more: Vec<Found>, sent: HashMap<usize, Vec<V3>> }
 
 fn fake(a: &[String]) -> Case {
     let b = std::fs::read(format!("{}/person.bin", a[0])).unwrap();
@@ -73,6 +75,7 @@ fn fake(a: &[String]) -> Case {
         names: names.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect(),
         poses: (0..poses).map(one).collect(),
         more: Vec::new(),
+        sent: HashMap::new(),
     }
 }
 
@@ -94,7 +97,23 @@ fn run(a: &[String]) -> Case {
     // The saved blocks lack the skeletons of the garments; a clothing bone is the same in every garment.
     let bones: Vec<_> = more.iter().flat_map(|f| f.bones.iter().copied()).collect();
     found.iter_mut().for_each(|f| f.bones = bones.clone());
-    Case { found, data: sk.data, names, poses, more: Vec::new() }
+    Case { found, data: sk.data, names, poses, more: Vec::new(), sent: HashMap::new() }
+}
+
+/// One moment of the running game, held still.
+fn mark(a: &[String]) -> Case {
+    let (found, sk) = dump::first(&a[0], &a[1]);
+    let sk = Skeleton::read(sk).unwrap();
+    let mine = records(sk.data, None).unwrap();
+    let (names, agree) = dump::named(&a[0], &a[1], &mine);
+    println!("{agree} of the named bones are the person's own");
+    let mut sent = HashMap::new();
+    for s in found.iter().filter_map(|f| Shape::read(&f.models)) {
+        for (p, at) in s.parts.iter().zip(&s.places) { sent.insert(p.at.points, at.clone()); }
+    }
+    dump::over(&a[2]);
+    let pose = dump::pose(&a[0], &a[1], names.len());
+    Case { found, data: sk.data, names, poses: vec![pose], more: Vec::new(), sent }
 }
 
 /// Where `p` meets the faces of `tris` going `way`, at most `most` away, only faces that look the way `n` does.
@@ -149,6 +168,15 @@ fn through(at: &[Vec<V3>], seen: &[Seen], cover: &mut Vec<Vec<Vec<bool>>>) -> Ve
                 if meets(q, w, REACH, w, &faces[b]).is_some() { return None; }
                 meets(q, -w, REACH, w, &faces[b]).filter(|d| *d > 0.0002)
             }).collect();
+            if std::env::var("LIST").is_ok() {
+                for v in (0..n.len()).filter(|&v| c[v]) {
+                    let w = n[v].normalized();
+                    if meets(at[a][v], w, REACH, w, &faces[b]).is_some() { continue; }
+                    let Some(d) = meets(at[a][v], -w, REACH, w, &faces[b]).filter(|d| *d > 0.0002) else { continue };
+                    let (m, q) = (s.shape.made[v] * 1e3, at[a][v] * 1e3);
+                    println!("   {}>{} {v}: made {:.0} {:.0} {:.0}, at {:.0} {:.0} {:.0}, {:.1} mm out", s.layer, over.layer, m.x, m.y, m.z, q.x, q.y, q.z, d * 1e3);
+                }
+            }
             if std::env::var("WHERE").is_ok() {
                 // By place as made (5 cm steps up, side, front or back) with how many were covered there.
                 let mut m = std::collections::BTreeMap::<(i32, i32, bool), (usize, usize, f32)>::new();
@@ -185,9 +213,86 @@ fn through(at: &[Vec<V3>], seen: &[Seen], cover: &mut Vec<Vec<Vec<bool>>>) -> Ve
     out
 }
 
+/// The figure seen from 8 sides, one picture point for each square mm. Of every pair of sheets (lower, upper) how many
+/// square cm of the lower one are seen in front of the upper one, though both look this way and lie within 6 cm: the lower
+/// one comes through there. Also the largest spots, by place as made (4 cm steps). With SHOW=name, pictures of the clothes.
+fn visible(at: &[Vec<V3>], seen: &[Seen], name: &str) -> String {
+    use rayon::prelude::*;
+    let (lo, hi) = seen.iter().zip(at).filter(|s| s.0.layer > 0).flat_map(|s| s.1).fold((v3(9.0, 9.0, 9.0), v3(-9.0, -9.0, -9.0)), |a, p| (a.0.min(*p), a.1.max(*p)));
+    let mid = (lo + hi) * 0.5;
+    let layers = seen.iter().map(|s| s.layer).max().unwrap() + 1;
+    const W: usize = 1000;
+    type Spot = (usize, usize, [i32; 3]);
+    // The game draws a face from the side it is wound for, the same one for a whole mesh.
+    let wound: Vec<f32> = seen.iter().map(|s| s.flip.iter().sum::<f32>().signum()).collect();
+    let cloth = seen.iter().zip(&wound).find(|s| s.0.layer > 0).unwrap().1;
+    let wound: Vec<f32> = seen.iter().zip(&wound).map(|(s, w)| if s.layer == 0 { *cloth } else { *w }).collect();
+    if std::env::var("QUIET").is_err() && name == "game" { seen.iter().for_each(|s| println!("   layer {}: {:.1}% of the faces wound outwards", s.layer, 50.0 + 50.0 * s.flip.iter().sum::<f32>() / s.flip.len() as f32)); }
+    let sides: Vec<HashMap<Spot, usize>> = (0..8).into_par_iter().map(|k| {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let (right, look) = (v3(a.cos(), a.sin(), 0.0), v3(-a.sin(), a.cos(), 0.0));
+        let mut near = vec![(f32::MAX, V3::ZERO, [0u32; 3], false); W * W * layers];
+        for ((s, x), f) in seen.iter().zip(at).zip(&wound) {
+            for (t, out) in s.shape.tris.iter().zip(&s.flip) {
+                let c = t.map(|v| x[v as usize]);
+                if (c[1] - c[0]).cross(c[2] - c[0]).dot(look) * f >= 0.0 { continue; }
+                let q = c.map(|p| { let p = p - mid; (p.dot(right) * 1e3 + W as f32 / 2.0, W as f32 / 2.0 - p.z * 1e3, p.dot(look)) });
+                let det = (q[1].0 - q[0].0) * (q[2].1 - q[0].1) - (q[2].0 - q[0].0) * (q[1].1 - q[0].1);
+                if det.abs() < 1e-9 { continue; }
+                let r = |f: &dyn Fn(&(f32, f32, f32)) -> f32| { let v = q.iter().map(f); (v.clone().fold(f32::MAX, f32::min).ceil().max(0.0) as usize, v.fold(f32::MIN, f32::max).floor().min(W as f32 - 1.0) as i32) };
+                let ((x0, x1), (y0, y1)) = (r(&|q| q.0), r(&|q| q.1));
+                for y in y0 as i32..=y1 { for x in x0 as i32..=x1 {
+                    let (dx, dy) = (x as f32 - q[0].0, y as f32 - q[0].1);
+                    let u = (dx * (q[2].1 - q[0].1) - (q[2].0 - q[0].0) * dy) / det;
+                    let v = ((q[1].0 - q[0].0) * dy - dx * (q[1].1 - q[0].1)) / det;
+                    if u < 0.0 || v < 0.0 || u + v > 1.0 { continue; }
+                    let d = q[0].2 + (q[1].2 - q[0].2) * u + (q[2].2 - q[0].2) * v;
+                    let e = &mut near[(y as usize * W + x as usize) * layers + s.layer];
+                    if d < e.0 { let m = t.map(|v| s.shape.made[v as usize]); *e = (d, m[0] + (m[1] - m[0]) * u + (m[2] - m[0]) * v, *t, out == f || s.layer == 0) }
+                } }
+            }
+        }
+        let mut out = HashMap::<Spot, usize>::new();
+        let mut faces = HashMap::<([u32; 3], [u32; 3]), usize>::new();
+        let pair = std::env::var("PAIR").map_or((2, 3), |v| (v[..1].parse().unwrap(), v[1..].parse().unwrap()));
+        let mut picture = vec![0u8; if k % 2 == 1 { 0 } else { W * W * 3 }];
+        for (i, n) in near.chunks_exact(layers).enumerate() {
+            let Some(front) = (0..layers).filter(|l| n[*l].0 < f32::MAX).min_by(|a, b| n[*a].0.total_cmp(&n[*b].0)) else { continue };
+            let through = (front + 1..layers).find(|&o| n[o].0 < f32::MAX && n[o].3 && n[front].3 && n[o].0 - n[front].0 < REACH && (n[o].1 - n[front].1).norm() < REACH);
+            if let Some(o) = through && (front, o) == pair { *faces.entry((n[front].2, n[o].2)).or_default() += 1; }
+            if let Some(o) = through { let m = n[front].1; *out.entry((front, o, [m.x, m.y, m.z].map(|v| (v * 25.0).round() as i32 * 40))).or_default() += 1; }
+            if !picture.is_empty() && (front > 0 || through.is_some()) {
+                let c = if through.is_some() { [255, 40, 40] } else { [[0; 3], [60, 60, 90], [235, 235, 235], [70, 110, 180]][front.min(3)] };
+                picture[3 * i..3 * i + 3].copy_from_slice(&c);
+            }
+        }
+        if let Ok(want) = std::env::var("FACES") && name.trim() == want {
+            let mut f: Vec<_> = faces.into_iter().collect();
+            f.sort_by_key(|f| std::cmp::Reverse(f.1));
+            let of = |l: usize| seen.iter().position(|s| s.layer == l).unwrap();
+            for ((a, b), n) in f.iter().take(12) {
+                println!("{n} mm2");
+                for (l, t) in [(pair.0, a), (pair.1, b)] { for &v in t { let (m, x) = (seen[of(l)].shape.made[v as usize] * 1e3, at[of(l)][v as usize] * 1e3); println!("   {l}: {v} made {:.0} {:.0} {:.0} now {:.0} {:.0} {:.0}", m.x, m.y, m.z, x.x, x.y, x.z); } }
+            }
+        }
+        if let Ok(to) = std::env::var("SHOW") && !picture.is_empty() {
+            std::fs::write(format!("{to}-{}-{k}.ppm", name.trim()), [format!("P6 {W} {W} 255\n").as_bytes(), &picture].concat()).unwrap();
+        }
+        out
+    }).collect();
+    let (mut pairs, mut spots) = (std::collections::BTreeMap::<(usize, usize), usize>::new(), HashMap::<Spot, usize>::new());
+    for (k, n) in sides.iter().flatten() { *pairs.entry((k.0, k.1)).or_default() += n; let e = spots.entry(*k).or_default(); *e = (*e).max(*n); }
+    let mut spots: Vec<_> = spots.into_iter().collect();
+    spots.sort_by_key(|s| std::cmp::Reverse(s.1));
+    let mut say = String::from("\n       seen through, cm2 over 8 sides:");
+    pairs.iter().for_each(|((a, b), n)| say += &format!("  {a} over {b}: {:.1}", *n as f32 / 100.0));
+    if std::env::var("QUIET").is_err() { spots.iter().take(10).for_each(|((a, b, m), n)| say += &format!("\n         {a}>{b} at {m:?} {n} mm2")); }
+    say
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let c = if a[1] == "run" { run(&a[2..]) } else { fake(&a[2..]) };
+    let c = match a[1].as_str() { "run" => run(&a[2..]), "mark" => mark(&a[2..]), _ => fake(&a[2..]) };
     let t = Instant::now();
     let mine = records(c.data, None).unwrap();
     let mut rest = Rest(mine.iter().copied().collect::<HashMap<_, _>>());
@@ -223,7 +328,8 @@ fn main() {
 
     // What is looked at: of each piece the drawable with most detail.
     let mut seen: Vec<Seen> = Vec::new();
-    let skin = ogc::contact::Body::new(worn.skin[0].made.len(), &worn.skin[0].tris, &worn.skin[0].made);
+    let main = worn.skin.iter().max_by_key(|s| s.made.len()).unwrap();
+    let skin = ogc::contact::Body::new(main.made.len(), &main.tris, &main.made);
     for g in c.found.chunk_by(|a, b| a.piece == b.piece) {
         let mid = std::env::var("MID").is_ok();
         let Some(best) = g.iter().filter(|f| !mid || f.word == 3 || g.len() < 3).filter_map(|f| Shape::read(&f.models)).max_by_key(|s| s.made.len()) else { continue };
@@ -238,7 +344,28 @@ fn main() {
         println!("  looked at: layer {layer}, {} points", best.made.len());
         seen.push(Seen { bones: best.names.iter().map(|n| slot(*n)).collect(), shape: best, layer, flip });
     }
-    let _ = Is::Skin;
+    if std::env::var("CAPS").is_ok() {
+        // Sheets of each garment by themselves, with how deep they were made under the skin.
+        for v in seen.iter().filter(|v| v.layer > 0) {
+            let key = |i: usize| { let p = v.shape.made[i]; [p.x, p.y, p.z].map(|c| (c / 2e-5).round() as i32) };
+            let mut of: HashMap<[i32; 3], usize> = HashMap::new();
+            let id: Vec<usize> = (0..v.shape.made.len()).map(|i| *of.entry(key(i)).or_insert(i)).collect();
+            let mut up: Vec<usize> = (0..id.len()).collect();
+            fn root(up: &mut [usize], mut i: usize) -> usize { while up[i] != i { up[i] = up[up[i]]; i = up[i] } i }
+            for t in &v.shape.tris { for k in 1..3 { let (a, b) = (root(&mut up, id[t[0] as usize]), root(&mut up, id[t[k] as usize])); up[a] = b; } }
+            let mut parts: HashMap<usize, Vec<usize>> = HashMap::new();
+            for i in 0..id.len() { if id[i] == i { let r = root(&mut up, i); parts.entry(r).or_default().push(i); } }
+            let mut parts: Vec<_> = parts.into_values().filter(|p| p.len() > 3).collect();
+            parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            println!("layer {}: {} sheets", v.layer, parts.len());
+            for p in parts.iter() {
+                let mut h: Vec<f32> = p.iter().map(|&i| skin.height(v.shape.made[i], 0.15).map_or(99.0, |h| h * 1e3)).collect();
+                h.sort_by(f32::total_cmp);
+                if h[0] < -8.0 { let c = p.iter().fold(V3::ZERO, |a, &i| a + v.shape.made[i]) * (1e3 / p.len() as f32); println!("   {} points about [{:.0} {:.0} {:.0}]: deepest {:.0}, 10% {:.0}, half {:.0}, 90% {:.0}, highest {:.0} mm", p.len(), c.x, c.y, c.z, h[0], h[h.len() / 10], h[h.len() / 2], h[h.len() * 9 / 10], h[h.len() - 1]); }
+            }
+        }
+        return;
+    }
     let mut cover = Vec::new();
     through(&seen.iter().map(|s| s.shape.made.clone()).collect::<Vec<_>>(), &seen, &mut cover);
 
@@ -247,20 +374,30 @@ fn main() {
     let rounds = var("N", c.poses.len() as f32) as usize;
     let every = var("LOOK", 15.0) as usize;
     let mut last = Vec::new();
-    let mut sum: HashMap<(usize, usize, bool), (f32, f32, usize)> = HashMap::new();
+    let mut sum: HashMap<(usize, usize, usize), (f32, f32, usize)> = HashMap::new();
     for k in 0..rounds {
         let pose = &c.poses[k % c.poses.len()];
         let mine = bones(&slots, pose);
         let t = Instant::now();
+        let before = s.moved.clone();
         let st = s.step(&mine, &p);
+        if std::env::var("CALM").is_ok() && k > 20 && k % 10 < 3 {
+            let mut d: Vec<(f32, usize)> = s.moved.iter().zip(&before).enumerate().map(|(i, (a, b))| ((*a - *b).norm() * 1e3, i)).collect();
+            d.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let n = d.len();
+            println!("step {k}: points went half {:.3}, 90% {:.2}, 99% {:.2}, most {:.1} mm; {} over 1 mm; the worst made {:?}", d[n / 2].0, d[n * 9 / 10].0, d[n * 99 / 100].0, d[n - 1].0, d.iter().filter(|d| d.0 > 1.0).count(), d.iter().rev().take(3).map(|d| { let m = s.made(d.1) * 1e3; [m.x as i32, m.y as i32, m.z as i32] }).collect::<Vec<_>>());
+        }
         times.push(t.elapsed().as_secs_f32() * 1e3);
         if k % every != 0 && k + 1 != rounds { continue; }
         let mut say = format!("pose {k:3}");
-        for ogc in [false, true] {
+        for kind in (0..3).filter(|k| *k != 1 || !c.sent.is_empty()) {
             let at: Vec<Vec<V3>> = seen.iter().map(|v| {
                 let m: Vec<Aff> = bones(&v.bones, pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
                 let mut made = v.shape.made.clone();
-                if ogc && v.layer > 0 {
+                if kind == 1 && v.layer > 0 {
+                    made = v.shape.parts.iter().take(v.shape.main).flat_map(|p| c.sent[&p.at.points].iter().copied()).collect();
+                }
+                if kind == 2 && v.layer > 0 {
                     let mut from = 0;
                     for part in v.shape.parts.iter().take(v.shape.main) {
                         let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
@@ -270,12 +407,36 @@ fn main() {
                 }
                 points(&v.shape, &made, &m)
             }).collect();
-            say += if ogc { "\n     ogc " } else { "\n     game" };
+            say += ["\n     game", "\n     sent", "\n     ogc "][kind];
             last = through(&at, &seen, &mut cover);
+            if std::env::var("TEAR").is_ok() && kind > 0 {
+                // Sides of faces that are much longer than in the game's own shape.
+                for (v, x) in seen.iter().zip(&at).filter(|v| v.0.layer > 1) {
+                    let m: Vec<Aff> = bones(&v.bones, pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                    let g = points(&v.shape, &v.shape.made, &m);
+                    let mut e: Vec<_> = v.shape.tris.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| { let (a, b) = (a as usize, b as usize); let long = |p: &[V3]| (p[a] - p[b]).norm() * 1e3; (long(x) - long(&g), long(&g), a, b) }).collect();
+                    e.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    say += &format!("\n     layer {}: {} sides over 5 mm longer, {} over 10", v.layer, e.iter().filter(|e| e.0 > 5.0).count(), e.iter().filter(|e| e.0 > 10.0).count());
+                    let front = |i: usize| { let m = v.shape.made[i]; m.y < -0.05 && m.x.abs() < 0.2 };
+                    for (d, l, a, b) in e.iter().filter(|e| front(e.2)).take(12) { let mm = |i: usize| { let (p, by) = (v.shape.made[i] * 1e3, (x[i] - g[i]) * 1e3); format!("{i} [{:.0} {:.0} {:.0}] went {:.0} {:.0} {:.0}", p.x, p.y, p.z, by.x, by.y, by.z) }; say += &format!("\n       {l:.0} mm + {d:.0}: {} / {}", mm(*a), mm(*b)); }
+                }
+            }
+            if std::env::var("NECK").is_ok() && kind > 0 {
+                let (_, body, _) = s.shapes();
+                for (v, x) in seen.iter().zip(&at).filter(|v| v.0.layer == 2) {
+                    let m: Vec<Aff> = bones(&v.bones, pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                    let g = points(&v.shape, &v.shape.made, &m);
+                    let h = |p: V3| body.height(p, 0.08).map_or(99.0, |h| h * 1e3);
+                    let mut l: Vec<usize> = (0..x.len()).filter(|&i| { let m = v.shape.made[i]; m.y < -0.03 && m.x.abs() < 0.06 && m.z > 0.37 }).collect();
+                    l.sort_by(|a, b| v.shape.made[*a].x.total_cmp(&v.shape.made[*b].x));
+                    for i in l { let (p, by) = (v.shape.made[i] * 1e3, (x[i] - g[i]) * 1e3); say += &format!("\n   {i} [{:.0} {:.0} {:.0}] went {:.0} {:.0} {:.0}; over skin {:.1}, was {:.1}", p.x, p.y, p.z, by.x, by.y, by.z, h(x[i]), h(g[i])); }
+                }
+            }
+            if std::env::var("SEE").is_ok() { say += &visible(&at, &seen, ["game", "sent", "ogc"][kind]); }
             for &((a, b), n, all, deep) in &last {
                 let share = 100.0 * n as f32 / all.max(1) as f32;
                 say += &format!("  {a} over {b}: {share:5.2}% {deep:4.1} mm");
-                let e = sum.entry((a, b, ogc)).or_default();
+                let e = sum.entry((a, b, kind)).or_default();
                 e.0 += share; e.1 = e.1.max(deep); e.2 += 1;
             }
         }
@@ -317,6 +478,7 @@ fn main() {
     let mut v: Vec<_> = sum.into_iter().collect();
     v.sort_by_key(|v| v.0);
     let covered: HashMap<(usize, usize), usize> = last.iter().map(|l| (l.0, l.2)).collect();
+    v.retain(|v| v.0.2 != 1);
     v.chunks_exact(2).for_each(|c| println!("TOTAL {} over {}: game {:.2}% (deepest {:.0} mm), ogc {:.2}% ({:.0} mm), of {} covered points", c[0].0.0, c[0].0.1, c[0].1.0 / c[0].1.2 as f32, c[0].1.1, c[1].1.0 / c[1].1.2 as f32, c[1].1.1, covered[&(c[0].0.0, c[0].0.1)]));
     let first = times.remove(0);
     let mean = times.iter().sum::<f32>() / times.len().max(1) as f32;

@@ -51,7 +51,7 @@ pub fn first(log: &str, file: &str) -> (Vec<Found>, usize) {
             }
             Some(&"level") => {
                 let (m, n): (usize, usize) = (hex(w[3].trim_end_matches(':')), w[4].parse().unwrap());
-                let list = pointer(m + 0x28).unwrap();
+                let list = if n > 0 { pointer(m + 0x28).unwrap() } else { 0 };
                 out.last_mut().unwrap().models.push(Model { at: m, level: w[1].parse().unwrap(), bones: (0..n).map(|i| read(list + 4 * i).unwrap()).collect(), geometries: Vec::new() });
             }
             Some(&"geometry") => {
@@ -65,6 +65,7 @@ pub fn first(log: &str, file: &str) -> (Vec<Found>, usize) {
                     streams: streams.iter().map(|&(slot, size, format)| Stream { slot, at: read(declaration + 4 * slot as usize).unwrap(), size, format }).collect(),
                 });
             }
+            Some(&"brings") => out.last_mut().unwrap().bones.extend(records(hex(w[1]), None).into_iter().flatten()),
             Some(&"skeleton") => sk = hex(w[1].trim_end_matches(':')),
             _ => {}
         }
@@ -90,6 +91,33 @@ pub fn names(report: &str, own: &[(u32, Made)], most: usize) -> (Vec<u32>, usize
         }
     }
     (out, agree)
+}
+
+/// The same from the `named` line of `marks.log`.
+pub fn named(log: &str, file: &str, own: &[(u32, Made)]) -> (Vec<u32>, usize) {
+    let t = section(log, file);
+    let mut out: Vec<u32> = own.iter().map(|o| o.0).collect();
+    let mut agree = 0;
+    for (n, i) in t.lines().find_map(|l| l.strip_prefix("  named ")).unwrap().split_whitespace().map(|v| v.split_once(':').unwrap()) {
+        let (n, i): (u32, usize) = (hex(n) as u32, i.parse().unwrap());
+        if out.len() <= i { out.resize(i + 1, 0) }
+        agree += usize::from(out[i] == n);
+        if i >= own.len() { out[i] = n }
+    }
+    (out, agree)
+}
+
+/// Writes saved blocks over what is there already.
+pub fn over(file: &str) {
+    let b = std::fs::read(file).unwrap();
+    let word = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) as usize;
+    let mut o = 0;
+    while o < b.len() {
+        let (at, len) = (word(o), word(o + 8));
+        assert!(read::<u64>(at).is_some() && read::<u64>(at + len - 8).is_some());
+        unsafe { std::ptr::copy_nonoverlapping(b[o + 16..].as_ptr(), at as *mut u8, len) };
+        o += 16 + len;
+    }
 }
 
 /// Where all bones are in a saved outfit, by number.

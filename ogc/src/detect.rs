@@ -24,6 +24,8 @@ const ROUNDING: f32 = 5e-6;
 const MADE_ON_SKIN: f32 = 1e-4;
 /// A search looks this much further than what was found last time before it looks everywhere.
 const WIDER: f32 = 2.0;
+/// Sheets further apart than this as made do not lie over each other.
+const OVER: f32 = 0.08;
 
 #[derive(Clone, Debug, Default)]
 pub struct Detected {
@@ -197,13 +199,15 @@ impl Now<'_> {
         Some(self.plane4([a, b, p, q], [1.0 - s, s, t - 1.0, -t], -by / d))
     }
 
-    /// Contact radius of two parts: layers over each other keep further apart than a garment from itself.
+    /// Contact radius of two parts: layers over each other keep further apart than a garment from itself. A sleeve against
+    /// a hip needs no such room, and would press the lower one into the skin.
     fn r(&self, a: u32, b: u32) -> f32 {
-        if self.layer(a) == self.layer(b) { self.k.r } else { self.k.between }
+        let over = self.layer(a) != self.layer(b) && (self.c.rest[a as usize] - self.c.rest[b as usize]).norm2() < OVER * OVER;
+        if over { self.k.between } else { self.k.r }
     }
 
     fn plane4(&self, v: [u32; 4], w: [f32; 4], dir: V3) -> Contact {
-        Contact { kind: Kind::Plane, n: 4, v, w, r: self.k.between, dir, off: 0.0, fade: 1.0 }
+        Contact { kind: Kind::Plane, n: 4, v, w, r: self.r(v[0], v[3]), dir, off: 0.0, fade: 1.0 }
     }
 
     /// From this distance to the skin on a contact is known, before it does anything.
