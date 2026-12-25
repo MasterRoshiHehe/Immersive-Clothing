@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
 use crate::foresee::foresee;
 use crate::garment::Piece;
+use crate::press::Press;
 use crate::ride::{Held, Rider, Rig, Trembling};
 use crate::scene::{Scene, Target, params};
 use crate::wear::{Part, find, read_worn};
@@ -46,7 +47,7 @@ pub struct Ready {
 /// New points for the meshes, by number, only for those that changed.
 pub type Answer = Vec<(usize, Vec<u64>)>;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Load {
     pub updates: u32,
     pub sum_ms: f32,
@@ -54,10 +55,12 @@ pub struct Load {
     /// Poses the rider took an answer along to, and the time that took.
     pub rides: u32,
     pub ride_ms: f32,
-    /// See `ride::Trembling`.
-    pub trembling: [f32; 2],
+    /// See `ride::Trembling`, frame by frame.
+    pub trembling: Vec<[f32; 3]>,
     pub contacts: usize,
     pub tangled: usize,
+    /// Points of the skin that are pressed and the farthest way in mm, or `None` when that is about no mesh of hers.
+    pub pressed: Option<(usize, f32)>,
     /// Points held at the edge of their mesh's box.
     pub cut: usize,
 }
@@ -68,6 +71,8 @@ struct Desk {
     sources: Option<Vec<Source>>,
     /// The newest pose first, and whether it is still to be worked on.
     poses: VecDeque<(Instant, Vec<u8>)>,
+    /// How the skin was pressed with the newest one.
+    press: Arc<Press>,
     new: bool,
     /// The same for the rider.
     fresh: bool,
@@ -122,12 +127,13 @@ fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<(Scene, Rest), String>,
         if off > 0.01 {
             return Err("the person's bones are not laid out as expected".to_owned());
         }
-        let worn = read_worn(&find(worn), &rest.0);
+        let mut worn = read_worn(&find(worn), &rest.0);
+        let press = worn.press();
         said.extend(worn.said.iter().cloned());
         for (n, m) in &worn.bones {
             rest.0.entry(*n).or_insert(*m);
         }
-        Ok((Scene::new(&worn, &rest)?, rest))
+        Ok((Scene::new(&worn, &rest, &press)?, rest))
     };
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(made)).unwrap_or_else(|_| Err("setting up failed".into()));
     (done, said)
@@ -165,10 +171,11 @@ impl Engine {
     }
 
     /// Leaves a pose. One that was not taken yet is out of date.
-    pub fn pose(&self, all: Vec<u8>) {
+    pub fn pose(&self, all: Vec<u8>, press: Arc<Press>) {
         let mut d = self.0.desk();
         d.poses.truncate(KNOWN - 1);
         d.poses.push_front((Instant::now(), all));
+        d.press = press;
         (d.new, d.fresh) = (true, true);
         drop(d);
         self.0.bell.notify_all();
@@ -209,7 +216,7 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     }));
     let mut sources: Vec<Source> = Vec::new();
     for round in 1.. {
-        let all = {
+        let (all, press) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
@@ -219,7 +226,7 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
                     sources = from.clone();
                 }
                 if !sources.is_empty() && std::mem::take(&mut d.new) && let Some((_, p)) = d.poses.front() {
-                    break p.clone();
+                    break (p.clone(), d.press.clone());
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -227,7 +234,7 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
         // A bone that is no number for a moment: the next pose will do.
         let clock = Instant::now();
         let Some(pose) = poses(&all, &sources) else { continue };
-        let stats = scene.step(&pose, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
+        let stats = scene.step(&pose, &press, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
         let held = Arc::new(scene.held());
         let took = clock.elapsed();
         let ms = took.as_secs_f32() * 1e3;
@@ -248,7 +255,7 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
     let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
     loop {
-        let (all, (round, held)) = {
+        let (all, press, (round, held)) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
@@ -258,7 +265,7 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
                     sources = from.clone();
                 }
                 if !sources.is_empty() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
-                    break (d.poses.clone(), held);
+                    break (d.poses.clone(), d.press.clone(), held);
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -269,8 +276,8 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
             continue;
         }
         let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(FRAME));
-        let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), frame.as_secs_f32());
-        trembling.look(rig, &moved, &known[0].1);
+        let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
+        let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
         let also_far = far == 0 || round >= far + FAR;
         if also_far {
@@ -297,10 +304,8 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
         }
         d.answer = Some(answer).filter(|a| !a.is_empty());
         let l = &mut d.load;
-        if l.rides == 0 {
-            trembling.forget();
-        }
-        l.trembling = trembling.so_far();
+        l.trembling.extend(trembles);
+        l.pressed = if press.by.is_empty() { Some((0, 0.0)) } else { rig.say(&press) };
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
     }
 }

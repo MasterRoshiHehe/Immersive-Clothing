@@ -319,7 +319,25 @@ fn main() {
         println!("cloth {i}: {} points, from {:.2} to {:.2} up, {:.2} wide; bones not known here: {lost:?}", s.made.len(), lo.z, hi.z, hi.x - lo.x);
     }
     let read = t.elapsed();
-    let mut s = scene::Scene::new(&worn, &rest).unwrap();
+    // PRESS=mm: skin pressed in along a line over the chest, and bulging over it, as vi_body would say it. PRESSED=1: already
+    // when the outfit is taken on.
+    let pressed = var("PRESS", 0.0) / 1e3;
+    let way = move |m: V3| -> V3 { let soft = |v: f32| v.clamp(0.0, 1.0) * v.clamp(0.0, 1.0) * (3.0 - 2.0 * v.clamp(0.0, 1.0)); let edge = soft((-0.03 - m.y) / 0.04) * soft((0.17 - m.x.abs()) / 0.04); let u = |z: f32, w: f32| (-((m.z - z) / w).powi(2)).exp(); v3(0.0, edge * pressed * (u(0.25, 0.008) * 0.7 - u(0.275, 0.018)), 0.0) };
+    let mesh = worn.skin.iter().flat_map(|k| k.parts.first().map(|p| (p.at.points, k.made[..p.own.len()].to_vec()))).max_by_key(|p| p.1.iter().filter(|m| m.y < -0.04 && m.x.abs() < 0.15 && (0.2..0.3).contains(&m.z)).count()).unwrap();
+    let press = |share: f32| ogc_cloth::press::Press::new(mesh.0, mesh.1.iter().enumerate().map(|(i, m)| (i as u32, way(*m) * share)).filter(|b| b.1.norm() > 1e-5).collect());
+    if pressed > 0.0 {
+        println!("press: {} points of the skin", press(1.0).by.len());
+        if std::env::var("PRESSED").is_ok() {
+            let clean = scene::Scene::new(&worn, &rest, &Default::default()).unwrap();
+            let k = worn.skin.iter_mut().find(|k| k.parts[0].at.points == mesh.0).unwrap();
+            k.made.iter_mut().take(mesh.1.len()).for_each(|m| *m = *m + way(*m));
+            if let Some((near, _)) = &mut k.near { near.iter_mut().for_each(|m| *m = *m + way(*m)); }
+            let off = |p: &ogc_cloth::press::Press| { let s = scene::Scene::new(&worn, &rest, p).unwrap(); let mut d: Vec<f32> = s.rig.skin_made.iter().zip(&clean.rig.skin_made).map(|(a, b)| (*a - *b).norm() * 1e3).filter(|d| *d > 0.0).collect(); d.sort_by(f32::total_cmp); let n = d.len(); format!("{n} points: half {:.2} 90% {:.2} 99% {:.2} most {:.2} mm", d[n / 2], d[n * 9 / 10], d[n * 99 / 100], d[n - 1]) };
+            println!("skin as made against the skin without a press: {}; if the press is not told: {}", off(&press(1.0)), off(&Default::default()));
+            return;
+        }
+    }
+    let mut s = scene::Scene::new(&worn, &rest, &Default::default()).unwrap();
     s.said.iter().for_each(|s| println!("{s}"));
     println!("read {:.0} ms, set up {:.0} ms", read.as_secs_f32() * 1e3, (t.elapsed() - read).as_secs_f32() * 1e3);
     // A bone the person lacks stays as made on the one it hangs on.
@@ -408,6 +426,9 @@ fn main() {
         let real = |t: f32| -> Pose { if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
         let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
         let mut rider = ogc_cloth::ride::Rider::default();
+        // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
+        let share = |t: f32| if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
+        let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
         let mut before: Vec<V3> = Vec::new();
         let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
         let mut every_pair = std::collections::BTreeMap::<String, (f32, f32)>::new();
@@ -426,7 +447,7 @@ fn main() {
                 used = k;
                 let known: Vec<_> = (0..3).filter(|i| k - i >= 0).map(|i| (std::time::Duration::from_secs_f32(i as f32 * dt), bones(&slots, &real((k - i) as f32 * dt)))).collect();
                 let by = if std::env::var("FORESEE").is_ok() { (start - k as f32 * dt) + took + took * (1.0 + rest_share) / 2.0 + dt * var("PLUS", 1.0) } else { 0.0 };
-                s.step(&ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(by)), &p);
+                s.step(&ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(by)), &told(k as f32 * dt), &p);
                 let c = Instant::now();
                 let held = std::sync::Arc::new(s.held());
                 work = work.max(c.elapsed().as_secs_f32() * 1e3);
@@ -443,7 +464,7 @@ fn main() {
                 let back = var("BACK", 1.0);
                 let k = f - back as i32;
                 let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(when(k) - when(k - i)), bones(&slots, &real(when(k - i))))).collect();
-                rider.ride(&s.rig, held, &ogc_cloth::foresee::foresee(&known, known[1].0.mul_f32(var("RPLUS", 2.0))), known[1].0.as_secs_f32())
+                rider.ride(&s.rig, held, &ogc_cloth::foresee::foresee(&known, known[1].0.mul_f32(var("RPLUS", 2.0))), &told(when(k)), known[1].0.as_secs_f32())
             } else { held.moved.clone() };
             // HELDUP=n: once in n frames the meshes of the outer garment go a frame late, as when time runs out.
             let was = std::mem::replace(&mut before, moved.clone());
@@ -462,6 +483,11 @@ fn main() {
             }).collect();
             let at: Vec<Vec<V3>> = seen.iter().zip(&shapes).map(|(v, made)| {
                 let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                if pressed > 0.0 && v.layer == 0 {
+                    let by = share(when(f + var("LATE", 0.0) as i32));
+                    let made: Vec<V3> = made.iter().map(|m| *m + way(*m) * by).collect();
+                    return points(&v.shape, &made, &m);
+                }
                 points(&v.shape, made, &m)
             }).collect();
             {
@@ -502,7 +528,7 @@ fn main() {
         let mine = bones(&slots, pose);
         let t = Instant::now();
         let before = s.moved.clone();
-        let st = s.step(&mine, &p);
+        let st = s.step(&mine, &Default::default(), &p);
         if std::env::var("CALM").is_ok() && k > 20 && k % 10 < 3 {
             let mut d: Vec<(f32, usize)> = s.moved.iter().zip(&before).enumerate().map(|(i, (a, b))| ((*a - *b).norm() * 1e3, i)).collect();
             d.sort_by(|a, b| a.0.total_cmp(&b.0));

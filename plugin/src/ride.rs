@@ -1,6 +1,7 @@
 //! Between two answers of the solver the bones move on, and layers that hang on other bones do not move on together: the front
 //! of a jacket swings with the chest, a knotted top hardly does. The rider keeps, for every new pose, each layer as far off
 //! the one below it as the last answer had it. It only moves points along the way out, and is cheap enough for every frame.
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use ogc::mesh::Csr;
 use rayon::prelude::*;
 
 use crate::bones::{Aff, Trs};
+use crate::press::Press;
 use crate::scene::{Bone, Hang, bend, place};
 
 /// Two places of two layers further apart than this do not know of each other.
@@ -40,12 +42,16 @@ pub struct Rig {
     pub bones: Vec<Bone>,
     pub skin_made: Vec<V3>,
     pub skin_hang: Hang,
+    /// Of each mesh of the skin worked with: its point buffer, and which of the points above each of its points is.
+    pub skins: Vec<(usize, Vec<u32>)>,
     pub made: Vec<V3>,
     pub hang: Hang,
     /// The points next to each point of the clothes.
     pub ring: Csr<u32>,
     /// Where each layer's points begin, and the end of the last one's.
     pub from: Vec<usize>,
+    /// The bone of the ribcage.
+    pub chest: Option<usize>,
 }
 
 /// An answer, and what holds in it.
@@ -143,14 +149,14 @@ pub struct Rider {
 
 impl Rider {
     /// `dt`: seconds since the last frame.
-    pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], dt: f32) -> Vec<V3> {
-        let mut out = rig.ride(held, pose);
+    pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
+        let mut out = rig.ride(held, pose, press);
         let keep = (-dt / FADE).exp();
         self.fade.par_iter_mut().with_min_len(1024).for_each(|f| *f = *f * keep);
         match &self.last {
             Some(old) if Arc::ptr_eq(old, held) => {}
             Some(old) => {
-                let before = rig.ride(old, pose);
+                let before = rig.ride(old, pose, press);
                 self.fade.par_iter_mut().zip(&before).zip(&out).with_min_len(1024).for_each(|((f, b), o)| *f = *f + *b - *o);
             }
             None => self.fade = vec![V3::ZERO; out.len()],
@@ -162,40 +168,44 @@ impl Rider {
 }
 
 /// How much the front of the clothes trembles: how far its points are, in each frame, from the smooth way through the two
-/// frames before and the two after. Once as the bones alone have them, once as sent.
+/// frames before and the two after. As if all of it hung on the ribcage, as its bones have it, and as sent.
 #[derive(Default)]
 pub struct Trembling {
-    seen: VecDeque<[Vec<V3>; 2]>,
-    sum: [f64; 2],
-    frames: u32,
+    seen: VecDeque<[Vec<V3>; 3]>,
 }
 
 impl Trembling {
-    pub fn look(&mut self, rig: &Rig, moved: &[V3], pose: &[Trs]) {
+    /// In mm, of the worst tenth of the points. `None`: too few frames yet, or nothing worn there.
+    pub fn look(&mut self, rig: &Rig, moved: &[V3], pose: &[Trs]) -> Option<[f32; 3]> {
         let points: Vec<usize> = (0..rig.made.len()).filter(|&v| { let p = rig.made[v]; p.y < -0.06 && p.x.abs() < 0.2 && (0.12..0.36).contains(&p.z) }).step_by(WATCHED).collect();
-        let hang = bend(&rig.mats(pose), &points.iter().map(|&v| rig.hang[v]).collect::<Hang>());
-        self.seen.push_front([false, true].map(|sent| points.iter().zip(&hang).map(|(&v, a)| a.point(if sent { rig.made[v] + moved[v] } else { rig.made[v] })).collect()));
+        let m = rig.mats(pose);
+        let hang = bend(&m, &points.iter().map(|&v| rig.hang[v]).collect::<Hang>());
+        let all = |f: &dyn Fn(usize, &Aff) -> V3| points.iter().zip(&hang).map(|(&v, a)| f(v, a)).collect();
+        self.seen.push_front([
+            all(&|v, a| rig.chest.map_or(a, |c| &m[c]).point(rig.made[v])),
+            all(&|v, a| a.point(rig.made[v])),
+            all(&|v, a| a.point(rig.made[v] + moved[v])),
+        ]);
         self.seen.truncate(5);
         if self.seen.len() < 5 || points.is_empty() {
-            return;
+            return None;
         }
-        for (k, sum) in self.sum.iter_mut().enumerate() {
+        Some([0, 1, 2].map(|k| {
             let x = |i: usize| &self.seen[i][k];
             let mut off: Vec<f32> = (0..points.len()).map(|v| (x(2)[v] - ((x(1)[v] + x(3)[v]) * 4.0 - x(0)[v] - x(4)[v]) * (1.0 / 6.0)).norm() * 1e3).collect();
             off.sort_by(f32::total_cmp);
-            *sum += f64::from(off[off.len() * 9 / 10]);
-        }
-        self.frames += 1;
+            off[off.len() * 9 / 10]
+        }))
     }
+}
 
-    /// In mm, of the worst tenth of the points, since the last `forget`: the bones alone, and as sent.
-    pub fn so_far(&self) -> [f32; 2] {
-        self.sum.map(|s| (s / f64::from(self.frames.max(1))) as f32)
-    }
-
-    pub fn forget(&mut self) {
-        (self.sum, self.frames) = Default::default();
-    }
+/// What half of these frames stay under, and what nine of ten do: each for the ribcage, the bones, and as sent.
+pub fn typical(frames: &[[f32; 3]]) -> [[f32; 3]; 2] {
+    [5, 9].map(|q| [0, 1, 2].map(|k| {
+        let mut all: Vec<f32> = frames.iter().map(|f| f[k]).collect();
+        all.sort_by(f32::total_cmp);
+        all.get(all.len() * q / 10).copied().unwrap_or(0.0)
+    }))
 }
 
 impl Rig {
@@ -203,13 +213,34 @@ impl Rig {
         pose.iter().zip(&self.bones).map(|(t, b)| t.matrix().after(&b.undo)).collect()
     }
 
+    /// The skin as made, and as pressed. `None`: this press is about another mesh.
+    fn pressed(&self, press: &Press) -> Option<Vec<V3>> {
+        let (_, of) = self.skins.iter().find(|s| s.0 == press.points)?;
+        let mut skin = self.skin_made.clone();
+        for (v, by) in &press.by {
+            // Points that meet in one place are moved alike, so any of them will do.
+            let v = *of.get(*v as usize)? as usize;
+            skin[v] = self.skin_made[v] + *by;
+        }
+        Some(skin)
+    }
+
+    pub fn skin(&self, press: &Press) -> Cow<'_, [V3]> {
+        self.pressed(press).map_or(Cow::Borrowed(&self.skin_made), Cow::Owned)
+    }
+
+    /// How many points of the skin are pressed and the farthest way, in mm, or that none of these meshes is.
+    pub fn say(&self, press: &Press) -> Option<(usize, f32)> {
+        self.pressed(press).map(|_| (press.by.len(), press.by.iter().map(|b| b.1.norm() * 1e3).fold(0.0, f32::max)))
+    }
+
     /// The answer `held` taken along to another pose, in the space of the shape as made.
-    pub fn ride(&self, held: &Held, pose: &[Trs]) -> Vec<V3> {
+    pub fn ride(&self, held: &Held, pose: &[Trs], press: &Press) -> Vec<V3> {
         let m = self.mats(pose);
         let hang = bend(&m, &self.hang);
         let mut x: Vec<V3> = hang.par_iter().zip(&self.made).zip(&held.moved).with_min_len(1024).map(|((a, p), by)| a.point(*p + *by)).collect();
         let own = x.clone();
-        x.extend(place(&bend(&m, &self.skin_hang), &self.skin_made));
+        x.extend(place(&bend(&m, &self.skin_hang), &self.skin(press)));
         // From the skin outwards, so that what one layer gives way the next one gets to feel.
         for (l, holds) in held.holds.iter().enumerate() {
             push(holds, KEEP, &mut x);
@@ -277,12 +308,12 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: (0..3).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
-            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], made: made.clone(), hang: (0..72).map(|v| on(1 + (v >= 36) as u16)).collect(),
-            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72],
+            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![(8, (0..36).collect())], made: made.clone(), hang: (0..72).map(|v| on(1 + (v >= 36) as u16)).collect(),
+            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None,
         };
         let held = rig.held(&mut Sheets::new(&cloth, &made), vec![V3::ZERO; 72], &[at(0.0), at(0.0), at(0.0)], &skin);
         let off = |pose: [f32; 3]| {
-            let moved = rig.ride(&held, &pose.map(at));
+            let moved = rig.ride(&held, &pose.map(at), &Press::default());
             (0..36).map(|v| (moved[v].z + pose[1], moved[v + 36].z + pose[2])).collect::<Vec<_>>()
         };
         assert!(off([0.0; 3]).iter().all(|o| o.0.abs() < 1e-5 && o.1.abs() < 1e-5));
@@ -292,6 +323,10 @@ mod tests {
         assert!(off([0.0, 0.0, 0.02]).iter().all(|o| (o.1 - 0.02).abs() < 1e-5));
         // The skin rises: both give way.
         assert!(off([0.02, 0.0, 0.0]).iter().all(|o| (o.0 - 0.02).abs() < 1e-3 && (o.1 - 0.02).abs() < 1e-3));
+        // Skin that bulges pushes them out as well, and what is pressed in pulls nothing.
+        let bulge = |points: usize, by: f32| rig.ride(&held, &[at(0.0); 3], &Press::new(points, (0..36).map(|v| (v, v3(0.0, 0.0, by))).collect()));
+        assert!((0..36).all(|v| { let m = bulge(8, 0.02); (m[v].z - 0.02).abs() < 1e-3 && (m[v + 36].z - 0.02).abs() < 1e-3 }));
+        assert!(bulge(8, -0.01).iter().chain(&bulge(9, 0.02)).all(|m| m.norm() < 1e-5));
     }
 
     #[test]
@@ -301,11 +336,11 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: vec![Bone { undo: at(0.0).matrix(), made: at(0.0) }],
-            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36],
+            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None,
         };
         let answer = |by: f32| Arc::new(Held { moved: vec![v3(0.0, 0.0, by); 36], holds: vec![vec![]] });
         let (one, two, mut rider) = (answer(0.0), answer(0.01), Rider::default());
-        let mut go = |a: &Arc<Held>| rider.ride(&rig, a, &[at(0.0)], 0.033)[7].z;
+        let mut go = |a: &Arc<Held>| rider.ride(&rig, a, &[at(0.0)], &Press::default(), 0.033)[7].z;
         assert_eq!(go(&one), 0.0);
         // Nothing jumps in the frame that brings the new answer, and it gets there.
         let mut last = go(&two);
@@ -316,5 +351,22 @@ mod tests {
             last = now;
         }
         assert!((last - 0.01).abs() < 1e-4);
+    }
+
+    #[test]
+    fn trembling_tells_the_ribcage_from_the_other_bones() {
+        let made: Vec<V3> = (0..80).map(|i| v3(0.0, -0.1, 0.15 + i as f32 * 0.002)).collect();
+        let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
+        let rig = Rig {
+            bones: (0..2).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
+            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0),
+        };
+        let still = vec![V3::ZERO; 80];
+        let mut t = Trembling::default();
+        // The ribcage rises evenly, the other bone goes 1 mm up and down with it.
+        let all: Vec<_> = (0..20).filter_map(|i| t.look(&rig, &still, &[at(i as f32 * 0.01), at(i as f32 * 0.01 + (i % 2) as f32 * 1e-3)])).collect();
+        assert_eq!(all.len(), 16);
+        let [half, worst] = typical(&all);
+        assert!(half[0] < 0.01 && worst[0] < 0.01 && half[1] > 1.0 && (half[1] - half[2]).abs() < 1e-3 && worst[1] < 2.0, "{half:?} {worst:?}");
     }
 }

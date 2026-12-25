@@ -1,5 +1,6 @@
 //! The meshes a person wears, read from the game's memory: shape as made, faces, and the bones each point hangs on.
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ogc::math::{V3, v3};
@@ -7,6 +8,7 @@ use ogc::math::{V3, v3};
 use crate::bones::{Made, joaat, records};
 use crate::garment::{BOX, BOX_WORDS, Geometry, HEADER, Model, POSITION, Packing, Piece, drawables};
 use crate::mem::{bytes, pointer, read};
+use crate::press::{Press, now};
 
 /// Bone numbers and shares of a point, four and four more.
 const BONES: [(u8, u8); 2] = [(20, 16), (21, 17)];
@@ -19,6 +21,9 @@ const SKIN: f32 = 0.2;
 const MARGIN: f32 = 0.07;
 /// Whether that is done at all.
 pub static WIDE: AtomicBool = AtomicBool::new(true);
+
+/// Times pressed skin is read again because it was pressed anew meanwhile.
+const REREAD: usize = 8;
 
 /// One mesh in the game's memory, and how to write its points.
 #[derive(Clone, Debug)]
@@ -123,6 +128,13 @@ impl Part {
         Some(b.chunks_exact(16).map(|b| u32s(b).any(|v| v >> 12 != 0)).collect())
     }
 
+    /// Its points as they are now, in the box they are in now.
+    pub fn made_now(&self) -> Option<Vec<V3>> {
+        let all = bytes(self.at.points, HEADER + 8 * self.at.count)?;
+        let its = Packing::read(&all)?;
+        Some(all[HEADER..].chunks_exact(8).map(|b| { let p = its.unpack(u64::from_le_bytes(b.try_into().unwrap())); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect())
+    }
+
     fn read(g: &Geometry, level: usize, all: &[u8]) -> Option<(Part, Vec<V3>)> {
         let p = g.streams.iter().find(|s| s.slot == POSITION).filter(|s| s.at as usize == HEADER && s.size == 8)?;
         let its = Packing::read(all.get(..HEADER)?)?;
@@ -136,6 +148,30 @@ impl Part {
         };
         let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
         (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0 }, at))
+    }
+}
+
+impl Worn {
+    /// Reads the skin that is pressed once more, together with the press: both have to come from the same moment, and
+    /// reading everything takes too long for that.
+    pub fn press(&mut self) -> Arc<Press> {
+        let mut press = now(&Arc::default());
+        for _ in 0..REREAD {
+            let mut from = 0;
+            let found = self.skin.iter_mut().find_map(|s| {
+                from = 0;
+                let part = s.parts.iter().take(s.main).find(|p| p.at.points == press.points || { from += p.own.len(); false })?;
+                Some((part.made_now()?, &mut s.made))
+            });
+            let Some((at, made)) = found else { break };
+            made[from..from + at.len()].copy_from_slice(&at);
+            let after = now(&press);
+            if after == press {
+                break;
+            }
+            press = after;
+        }
+        press
     }
 }
 

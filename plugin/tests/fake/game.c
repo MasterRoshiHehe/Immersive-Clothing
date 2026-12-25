@@ -84,6 +84,12 @@ int main(int argc, char **argv) {
     void (*tick)(void) = (void *)GetProcAddress(host, "tick");
     HMODULE m = LoadLibraryA("ogc-cloth.asi"); if (!m) { printf("not loaded %lu\n", GetLastError()); return 4; }
     ((void (*)(void))GetProcAddress(m, "ViceHookOnLoad"))();
+    /* With PRESS=1 in the surroundings: vi_body is there and presses the skin of the first piece with over 2000 points most of
+     * the time. Its writes to the body are left out. */
+    void (*setPress)(u64, u64, unsigned) = 0; u64 skin = 0; unsigned skin_n = 0; int pressing = 0;
+    if (getenv("PRESS")) { setPress = (void *)GetProcAddress(LoadLibraryA("vi_body.asi"), "setPress");
+        for (int i = 0; i < n && !skin; i++) { u64 d = *(u64 *)(pieces + i * 0x50 + 24), l = *(u64 *)(d + 0x50), mo = **(u64 **)l, ge = **(u64 **)(mo + 8), bu = *(u64 *)(ge + 8), dc = *(u64 *)(bu + 0x40); unsigned c = *(unsigned *)(dc + 0x138) >> 10; if (c > 2000) { skin = *(u64 *)(bu + 0x18); skin_n = c; } }
+        printf("the skin to press: %u points\n", skin_n); }
     ULONGLONG start = GetTickCount64(), end = start + atoi(argv[1]) * 1000ull, half = start + atoi(argv[1]) * 550ull, off = start + atoi(argv[1]) * 850ull;
     LARGE_INTEGER hz, a, z; QueryPerformanceFrequency(&hz); double most = 0, sum = 0; long ticks = 0, slow = 0; int switched = 0, untied = 0, phone = 0; ULONGLONG since = 0; long calls_out = 0, calls_back = -1, calls_then = 0; double most_out = 0;
     void (*setPhone)(int) = (void *)GetProcAddress(host, "setPhone"); int (*wrong)(void) = (void *)GetProcAddress(host, "wrongAsks");
@@ -91,6 +97,7 @@ int main(int argc, char **argv) {
         /* A pose a frame, at 60 frames a second. */
         unsigned k = (GetTickCount64() - start) / 16 % poses; memcpy(pose + (all + 1) * 0x30, q + (u64)k * all * 0x30, all * 0x30); memcpy(pose2 + (all + 1) * 0x30, q + (u64)((k + poses / 2) % poses) * all * 0x30, all * 0x30);
         double at_ = (GetTickCount64() - start) / (atoi(argv[1]) * 1000.0); int show = at_ > .15 && at_ < .3; if (show != choosing) { choosing = show; turns[1] = show ? 0x80000005 : 0; printf("%.1f s: figure %s\n", (GetTickCount64() - start) / 1e3, show ? "there" : "gone"); }
+        if (setPress && pressing != (at_ > .05 && at_ < .82)) { pressing = !pressing; setPress(pressing, skin, skin_n); printf("%.1f s: press %s\n", (GetTickCount64() - start) / 1e3, pressing ? "on" : "off"); }
         /* The phone is out for a while: half a second after that, nothing may be sent, and afterwards it has to go on. */
         int out = at_ > .5 && at_ < .65; if (out != phone) { phone = out; setPhone(out ? 9 : -1); since = GetTickCount64(); if (!out) printf("while the phone was out: %ld refreshes, %.4f ms of script a frame at most\n", calls - calls_out, most_out); printf("%.1f s: phone %s\n", (GetTickCount64() - start) / 1e3, out ? "out" : "away"); }
         if (phone && GetTickCount64() - since < 500) { calls_out = calls; most_out = 0; } if (!phone && calls_back < 0 && since && GetTickCount64() - since > 3000) { calls_back = calls - calls_then; printf("in 3 s after the phone: %ld refreshes\n", calls_back); } if (phone) calls_then = calls;
