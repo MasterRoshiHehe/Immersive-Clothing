@@ -328,9 +328,11 @@ impl Scene {
         let covered = covered(&made, &cloth.layer);
         said.push(format!("{:.0}% of a garment lies over or under another", covered * 100.0));
         let sheets = Sheets::new(&cloth, &made);
+        let ring = cloth.mesh.v_nbr.clone();
+        let from = (0..=order.len()).map(|l| cloth.layer.iter().filter(|k| (**k as usize) < l).count()).collect();
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, rig: Arc::new(Rig { bones, skin_made, skin_hang, made, hang }), body: made_body, sim, targets: Arc::new(targets),
+            names, moved: vec![V3::ZERO; made.len()], sheets, rig: Arc::new(Rig { bones, skin_made, skin_hang, made, hang, ring, from }), body: made_body, sim, targets: Arc::new(targets),
             pose: None, covered, still: 0.0, said, let_go: 0,
         })
     }

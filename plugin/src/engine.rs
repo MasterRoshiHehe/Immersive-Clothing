@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
 use crate::foresee::foresee;
 use crate::garment::Piece;
-use crate::ride::{Held, Rig};
+use crate::ride::{Held, Rider, Rig, Trembling};
 use crate::scene::{Scene, Target, params};
 use crate::wear::{Part, find, read_worn};
 
@@ -20,9 +20,9 @@ const KNOWN: usize = 3;
 const REST: f32 = 1.5;
 /// But never longer than this.
 const LONGEST: Duration = Duration::from_millis(60);
-/// A pose is seen so many frames after it was left: its points are sent with the next frame, and that one is drawn on the
-/// bones of about half a frame later.
-const SEEN: f32 = 1.5;
+/// A pose is seen a frame or two after it was left. It is taken only so many frames ahead: every unevenness of the bones grows
+/// with the way ahead and shows as trembling, and the room between the layers makes up for the rest.
+const SEEN: f32 = 0.5;
 /// Longest time a frame counts for.
 const FRAME: Duration = Duration::from_millis(40);
 /// A mesh gets new points when one of them is this far off, in metres.
@@ -54,6 +54,8 @@ pub struct Load {
     /// Poses the rider took an answer along to, and the time that took.
     pub rides: u32,
     pub ride_ms: f32,
+    /// See `ride::Trembling`.
+    pub trembling: [f32; 2],
     pub contacts: usize,
     pub tangled: usize,
     /// Points held at the edge of their mesh's box.
@@ -243,6 +245,7 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
 fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
     let mut last: Vec<Vec<u64>> = targets.iter().map(Scene::unmoved).collect();
     let mut sources: Vec<Source> = Vec::new();
+    let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
     loop {
         let (all, (round, held)) = {
@@ -266,7 +269,8 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
             continue;
         }
         let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(FRAME));
-        let moved = rig.ride(&held, &foresee(&known, frame.mul_f32(SEEN)));
+        let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), frame.as_secs_f32());
+        trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
         let also_far = far == 0 || round >= far + FAR;
         if also_far {
@@ -293,6 +297,10 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
         }
         d.answer = Some(answer).filter(|a| !a.is_empty());
         let l = &mut d.load;
+        if l.rides == 0 {
+            trembling.forget();
+        }
+        l.trembling = trembling.so_far();
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
     }
 }

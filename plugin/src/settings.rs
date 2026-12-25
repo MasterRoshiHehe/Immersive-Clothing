@@ -9,7 +9,7 @@ pub struct Settings {
     pub iterations: u32,
     /// Only one in so many groups of points looks for new neighbours in each update.
     pub parts: u32,
-    /// Time that sending points to the graphics card may take in one frame, in ms.
+    /// Time in one frame after which no more meshes for further away are sent, in ms.
     pub budget: f32,
     /// Whether the boxes the meshes keep their points in may be made wider.
     pub wide: bool,
@@ -32,7 +32,8 @@ threads=4
 iterations=3
 ; 1 looks for every contact in every update, as in the paper. 4 looks for a quarter of them each time.
 parts=4
-; About this much of the game's own time may go to sending points in one frame, in thousandths of a second.
+; Meshes for further away are only sent while this much of the game's own time is not used up in a frame, in thousandths of
+; a second. Those seen from close by always go.
 budget=0.3
 ; Each mesh keeps its points in a box. 1 makes the box wider while the mod is on, so that nothing is cut off. If clothes
 ; look torn or are in a wrong place, set this to 0 (then enabled to 0 and back to 1).

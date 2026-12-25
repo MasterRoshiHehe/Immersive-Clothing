@@ -406,13 +406,18 @@ fn main() {
         // WALK=n: through all poses instead, n of them a second.
         let walk = var("WALK", 0.0);
         let real = |t: f32| -> Pose { if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
-        let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, ogc_cloth::ride::Held)>::new(), None::<ogc_cloth::ride::Held>);
+        let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
+        let mut rider = ogc_cloth::ride::Rider::default();
+        let mut before: Vec<V3> = Vec::new();
+        let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
         let mut every_pair = std::collections::BTreeMap::<String, (f32, f32)>::new();
         let (ride, mut rode, mut work) = (std::env::var("RIDE").is_ok(), 0.0f32, 0.0f32);
         let (from, frames) = (var("FROM", 60.0) as i32, var("FRAMES", 20.0) as i32);
         let (mut sum, mut most, mut all, mut others) = (0.0, 0.0f32, Vec::new(), [0.0f32; 3]);
+        // UNEVEN=u: frames that come up to that share of a frame early or late.
+        let when = |k: i32| (k as f32 + (k as f32 * 2.4).sin() * var("UNEVEN", 0.0)) * dt;
         for f in 0..from + frames {
-            let t = f as f32 * dt;
+            let t = when(f);
             // Everything the solver did up to now.
             while free <= t && used < f {
                 let k = ((free / dt).floor() as i32).max(used + 1);
@@ -423,7 +428,7 @@ fn main() {
                 let by = if std::env::var("FORESEE").is_ok() { (start - k as f32 * dt) + took + took * (1.0 + rest_share) / 2.0 + dt * var("PLUS", 1.0) } else { 0.0 };
                 s.step(&ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(by)), &p);
                 let c = Instant::now();
-                let held = s.held();
+                let held = std::sync::Arc::new(s.held());
                 work = work.max(c.elapsed().as_secs_f32() * 1e3);
                 waits.push((start + took, held));
                 free = start + took * (1.0 + rest_share);
@@ -431,21 +436,26 @@ fn main() {
             while waits.first().is_some_and(|w| w.0 <= t) { shown = Some(waits.remove(0).1); }
             if f < from { continue; }
             // The bones are drawn `LATE` frames after the ones a script can read.
-            let pose = real(t + var("LATE", 0.0) * dt);
+            let pose = real(when(f + var("LATE", 0.0) as i32));
             let held = shown.as_ref().unwrap();
             let c = Instant::now();
             let moved = if ride {
                 let back = var("BACK", 1.0);
-                let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(i as f32 * dt), bones(&slots, &real(t - (i as f32 + back) * dt)))).collect();
-                s.rig.ride(held, &ogc_cloth::foresee::foresee(&known, std::time::Duration::from_secs_f32(dt * var("RPLUS", 2.0))))
+                let k = f - back as i32;
+                let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(when(k) - when(k - i)), bones(&slots, &real(when(k - i))))).collect();
+                rider.ride(&s.rig, held, &ogc_cloth::foresee::foresee(&known, known[1].0.mul_f32(var("RPLUS", 2.0))), known[1].0.as_secs_f32())
             } else { held.moved.clone() };
+            // HELDUP=n: once in n frames the meshes of the outer garment go a frame late, as when time runs out.
+            let was = std::mem::replace(&mut before, moved.clone());
+            let late = var("HELDUP", 0.0) as i32;
+            let stale = late > 0 && f % late == 0 && !was.is_empty();
             rode = rode.max(c.elapsed().as_secs_f32() * 1e3);
             let shapes: Vec<Vec<V3>> = seen.iter().map(|v| {
                 let mut made = v.shape.made.clone();
                 let mut from = 0;
                 if v.layer > 0 { for part in v.shape.parts.iter().take(v.shape.main) {
                     let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
-                    for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| moved[v]).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
+                    for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| if stale && v >= s.rig.from[s.rig.from.len() - 2] { was[v] } else { moved[v] }).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
                     from += part.own.len();
                 } }
                 made
@@ -454,6 +464,11 @@ fn main() {
                 let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
                 points(&v.shape, made, &m)
             }).collect();
+            {
+                let m: Vec<Vec<V3>> = seen.iter().map(|v| { let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &v.shape.made, &m) }).collect();
+                film.push((at.clone(), m));
+            }
+            if std::env::var("NOSEE").is_ok() { continue; }
             let say = visible(&at, &seen, "clock");
             let of = |k: &str| say.split(k).nth(1).map_or(0.0, |v| v.split_whitespace().next().unwrap().parse::<f32>().unwrap());
             let v = of("2 over 3: ");
@@ -461,6 +476,17 @@ fn main() {
             for w in say.lines().filter(|l| l.contains("seen through")).flat_map(|l| l.split("  ").skip(1)) { if let Some((k, n)) = w.split_once(": ") && let Ok(n) = n.trim().parse::<f32>() { let e = every_pair.entry(k.trim().to_owned()).or_insert((0.0f32, 0.0f32)); *e = (e.0 + n / frames as f32, e.1.max(n)); } }
             all.push(format!("{v:.0}")); sum += v; most = most.max(v);
             if f + 1 == from + frames { println!("last frame: {}", say.trim()); }
+        }
+        // Jitter: how far a point is, in each frame, from the smooth way through the two frames before and after it.
+        for (i, v) in seen.iter().enumerate() {
+            let front: Vec<usize> = (0..v.shape.made.len()).filter(|&k| { let m = v.shape.made[k]; m.y < -0.06 && m.x.abs() < 0.2 && (0.12..0.36).contains(&m.z) }).collect();
+            if front.is_empty() { continue; }
+            let of = |all: &dyn Fn(usize) -> &'static [V3]| -> Vec<f32> { let mut d: Vec<f32> = (2..film.len() - 2).flat_map(|f| { let x = [-2i32, -1, 0, 1, 2].map(|o| all((f as i32 + o) as usize)); front.iter().map(move |&k| (x[2][k] - ((x[1][k] + x[3][k]) * 4.0 - x[0][k] - x[4][k]) * (1.0 / 6.0)).norm() * 1e3).collect::<Vec<_>>() }).collect(); d.sort_by(f32::total_cmp); d };
+            // The film outlives the closures; it is only borrowed as static to keep them simple.
+            let long = |x: &Vec<V3>| -> &'static [V3] { unsafe { std::slice::from_raw_parts(x.as_ptr(), x.len()) } };
+            let (now, game) = (of(&|f| long(&film[f].0[i])), of(&|f| long(&film[f].1[i])));
+            let q = |d: &[f32]| format!("half {:.2} 90% {:.2} 99% {:.2} most {:.1}", d[d.len() / 2], d[d.len() * 9 / 10], d[d.len() * 99 / 100], d[d.len() - 1]);
+            println!("JITTER layer {} mm: {}   (bones alone: {})", v.layer, q(&now), q(&game));
         }
         println!("PAIRS {}", every_pair.iter().map(|(k, v)| format!("{k}: {:.0}/{:.0}", v.0, v.1)).collect::<Vec<_>>().join("  "));
         println!("top through jacket, cm2 over 8 sides, frame by frame: {}\nCLOCK mean {:.0} most {most:.0}; skin through 1, 2, 3: {others:.0?}; holds {work:.1} ms, ride {rode:.1} ms at most", all.join(" "), sum / frames as f32);

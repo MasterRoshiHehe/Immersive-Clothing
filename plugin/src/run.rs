@@ -20,13 +20,14 @@ const SHOWN: Duration = Duration::from_millis(300);
 const QUIET: Duration = Duration::from_secs(8);
 /// A frame longer than this was a pause.
 const PAUSE: Duration = Duration::from_secs(1);
-/// Poses are not given more often than this.
-const BEAT: Duration = Duration::from_millis(14);
+/// Poses are not given more often than this. A frame without one shows as trembling.
+const BEAT: Duration = Duration::from_millis(7);
 const LOOK: Duration = Duration::from_millis(250);
 const LOOK_SHOWN: Duration = Duration::from_millis(100);
 /// Times after an outfit was taken on at which its meshes are shown whole, not only their points. What others changed in
 /// them before the graphics card had a copy, such as the marks vi_body takes out of a jacket, else never gets there.
 const WHOLE: [Duration; 6] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(7), Duration::from_secs(12)];
+/// In every so many frames one mesh for further away goes too, however little time is left.
 const FAIR: u32 = 4;
 /// How often to look whether the phone is out, and how long to stay away each time while it is.
 const PHONE: Duration = Duration::from_millis(100);
@@ -269,7 +270,8 @@ pub fn run() -> ! {
             o.shown += 1;
             o.whole = (0..o.meshes.len()).collect();
         }
-        // As many meshes as fit into the time allowed for one frame, the others in the next ones.
+        // The meshes seen from close by all go in the same frame, or one garment would be a frame behind the other and
+        // tremble. Of those for further away as many as fit into the time allowed.
         let t = Instant::now();
         let begun = if o.whole.is_empty() && o.order.is_empty() && o.later.is_empty() { None } else { Some(ticks()) };
         let (mut whole, mut put) = (0, 0);
@@ -280,7 +282,9 @@ pub fn run() -> ! {
                 break;
             }
         }
-        while t.elapsed().as_secs_f32() * 1e3 < settings.budget && let Some(i) = o.next() {
+        o.served += 1;
+        let mut one = o.served % FAIR == 0;
+        while let Some(i) = o.order.pop_front().or_else(|| if std::mem::take(&mut one) || t.elapsed().as_secs_f32() * 1e3 < settings.budget { o.later.pop_front() } else { None }) {
             let Some(q) = o.waiting[i].take() else { continue };
             let m = &mut o.meshes[i];
             put += 1;
@@ -322,14 +326,6 @@ pub fn run() -> ! {
 }
 
 impl Outfit {
-    /// The mesh to write next. Those seen from close by go first, but of every `FAIR` one is for further away, so that these
-    /// get their turn too when time is short.
-    fn next(&mut self) -> Option<usize> {
-        self.served += 1;
-        let (a, b) = if self.served % FAIR == 0 { (&mut self.later, &mut self.order) } else { (&mut self.order, &mut self.later) };
-        a.pop_front().or_else(|| b.pop_front())
-    }
-
     /// Finds the bones the solver asked for. Script only.
     fn bind(&mut self, r: Ready) -> Result<(), String> {
         let s = crate::bones::Skeleton::read(self.skeleton).ok_or("the skeleton is gone")?;
@@ -355,8 +351,10 @@ impl Outfit {
         let (l, c) = (self.engine.load(), std::mem::take(cost));
         log.say(&format!(
             "{} updates of {:.1} ms on average, {:.1} at most, taken along to {} poses in {:.2} ms each; {} contacts, {} points on a wrong side, {} at the edge of a box; \
-             sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it)",
+             sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it); \
+             the chest trembles by {:.2} mm by the bones alone, {:.2} as sent",
             l.updates, l.sum_ms / l.updates.max(1) as f32, l.most_ms, l.rides, l.ride_ms / l.rides.max(1) as f32, l.contacts, l.tangled, l.cut, c.sends, c.points, c.sum / f64::from(c.sends.max(1)), c.most, c.longest.0, c.longest.1, c.longest.2 * 100.0,
+            l.trembling[0], l.trembling[1],
         ));
     }
 
