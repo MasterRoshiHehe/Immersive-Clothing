@@ -20,12 +20,14 @@ const TOP: f32 = 0.415;
 /// The edge goes down no further than this, and with cloth above it by no more than this share of what is left up there:
 /// straps would be drawn out.
 const MOST: f32 = 0.055;
-const DRAWN: f32 = 0.32;
+const DRAWN: f32 = 0.65;
 /// How far it goes up at the biggest size.
 const UP: f32 = 0.022;
 /// Sizes: as made, the smallest and the biggest.
 const SMALLEST: f32 = 0.5;
 const BIGGEST: f32 = 1.3;
+/// Tops that nothing holds up end below here.
+const NECK: f32 = 0.365;
 /// Angle from straight ahead where cloth begins to stay in place, and where it does so altogether.
 const FRONT: f32 = 0.80;
 const SIDE: f32 = 1.48;
@@ -40,9 +42,15 @@ const LOWERED: f32 = 0.010;
 /// side in every size.
 const BREAST: f32 = 0.46;
 const NARROWER: f32 = 0.050;
+/// Where cloth ends at the side of a breast, as a bib or a cup does, it goes further, but still covers this far from its middle.
+const OPEN: f32 = 0.080;
+const LEAST_OUT: f32 = 0.27;
 const LEAST_BESIDE: f32 = 0.13;
 /// How much closer cloth lies at the smallest size.
 const CLOSER: f32 = 0.5;
+const CLOSEST: f32 = 0.75;
+/// Over the last of the way up to `TOP` that fades out.
+const FADES: f32 = 0.050;
 /// The same for how far cloth hangs off the skin.
 const NEAR: f32 = 0.045;
 const FAR: f32 = 0.090;
@@ -106,6 +114,12 @@ fn chest(turn: f32, z: f32) -> f32 {
     (row(i) * (1.0 - up) + row(i + 1) * up) * 1e-4
 }
 
+/// How far cloth outside of the middle of a breast goes towards it, for one towards it from the inside.
+fn drawn_in(turn: f32) -> f32 {
+    let wide = SIDE - BREAST;
+    (std::f32::consts::PI * ((turn - BREAST) / wide).clamp(0.0, 1.0)).sin() * wide / BREAST
+}
+
 fn polar(p: V) -> (f32, f32) {
     let y = LINE - p[1];
     (p[0].atan2(y), p[0].hypot(y))
@@ -123,6 +137,29 @@ pub struct Fit {
     /// How far cloth goes towards the middle of a breast from its sides (radians), and how much closer it lies (a share).
     pub narrow: f32,
     pub close: f32,
+    /// Nothing holds the upper edge up: what is above it goes down with it.
+    pub free: bool,
+}
+
+/// The angle at which cloth beside the middle of a breast ends, on the side where it reaches further. `None`: it goes on around her.
+fn ends_beside(points: &[V], faces: &[[u32; 3]]) -> Option<f32> {
+    const PARTS: usize = 30;
+    let part = (SIDE - BREAST) / PARTS as f32;
+    let mut there = [[false; PARTS]; 2];
+    for f in faces {
+        let Some(t) = corners(points, f) else { continue };
+        if t.iter().all(|p| p[2] < MIDDLE - 0.012) || t.iter().all(|p| p[2] > MIDDLE + 0.012) || t.iter().any(|p| p[1] > LINE) { continue }
+        let mid: V = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
+        let (turn, far) = polar(mid);
+        if far - chest(turn, mid[2]) > NEAR { continue }
+        let turns = t.map(|p| polar(p).0.abs());
+        let at = |a: f32| ((a - BREAST) / part).floor();
+        let (from, to) = (at(turns.into_iter().fold(f32::MAX, f32::min)), at(turns.into_iter().fold(0.0, f32::max)));
+        if to >= 0.0 { (from.max(0.0) as usize..=(to as usize).min(PARTS - 1)).for_each(|k| there[usize::from(turn < 0.0)][k] = true) }
+    }
+    // A seam is no end.
+    let end = |side: &[bool; PARTS]| (0..PARTS).find(|&k| side[k..].iter().take(4).all(|c| !*c)).map(|k| BREAST + k as f32 * part);
+    end(&there[0]).zip(end(&there[1])).map(|(a, b)| a.max(b)).filter(|e| *e < SIDE - 0.1)
 }
 
 /// What a garment covers of her breasts: rows every 5 mm of height, parts of a breast's width, for each side.
@@ -187,11 +224,13 @@ impl Fit {
         }
         let over = Over::new(points, faces);
         let (lower, upper) = over.0.split_at(Over::MID);
-        let (above, more) = Over::reach(upper.iter());
+        let (above, held) = Over::reach(upper.iter());
         if above <= 0.0 {
             return Fit::default();
         }
         let edge = MIDDLE + above;
+        // Up there is a neckline, and shoulders that hold it.
+        let more = held || edge > NECK;
         let (below, _) = Over::reach(lower.iter().rev());
         // Cloth that goes on down her body has no lower edge here.
         let low = MIDDLE - below;
@@ -204,14 +243,14 @@ impl Fit {
         let up = if ends { (MIDDLE - LEAST_BELOW - low).clamp(0.0, RAISED) } else { 0.0 };
         let from = if up > 0.0 { low } else { BOTTOM };
         // What it covers in the middle of the breasts it covers in every size.
-        let mut most = (TOP - edge) * if more { DRAWN } else { 0.6 };
+        let mut most = if more { ((TOP - edge) * DRAWN).min(MOST) } else { f32::MAX };
         for (side, (part, need)) in (0..2).flat_map(|s| COVERED.map(|c| (s, c))) {
             let high = MIDDLE + Over::ROW * upper.iter().take_while(|r| r[side][part]).count() as f32;
             if high > MIDDLE {
                 most = most.min(((high - MIDDLE - need) * (edge - from) / (high - from)).max(0.0));
             }
         }
-        let down = (edge - MIDDLE - LEAST).max(0.3 * (edge - MIDDLE)).clamp(0.0, most.clamp(0.0, MOST));
+        let down = (edge - MIDDLE - LEAST).max(0.3 * (edge - MIDDLE)).clamp(0.0, most.max(0.0));
         // The same to the sides: how far cloth reaches from the middle, where it is narrowest.
         let part = (Over::TO - Over::FROM) / Over::PARTS as f32;
         let middle = ((BREAST - Over::FROM) / part) as usize;
@@ -221,14 +260,22 @@ impl Fit {
             // Bare on one side of the middle: nothing to lose there.
             (out.min(inner) as f32 - 0.5).max(0.0) * part
         })).fold(f32::MAX, f32::min);
-        let narrow = NARROWER * ease((beside - LEAST_BESIDE) / 0.12);
-        Fit { edge, down: down * share, low: from, up: up * share, narrow: narrow * share, close: CLOSER * share }
+        let mut narrow = NARROWER * ease((beside - LEAST_BESIDE) / 0.12);
+        if let Some(end) = ends_beside(points, faces) {
+            let room = (end - BREAST - LEAST_OUT) / drawn_in(end);
+            narrow = narrow.max(room.min(OPEN) * ease((beside - LEAST_BESIDE) / 0.12));
+        }
+        // A top that covers everything only lies closer.
+        if down < 0.001 && up == 0.0 { narrow = 0.0 }
+        // Cloth drawn together keeps the slopes of its folds.
+        let close = ((down + up) / (edge - from)).clamp(CLOSER, CLOSEST);
+        Fit { edge, down: down * share, low: from, up: up * share, narrow: narrow * share, close: close * share, free: !more }
     }
 
     /// Where a point of the garment as made comes to lie.
     pub fn moved(&self, p: V) -> V {
         let bottom = if self.up == 0.0 { self.low } else { self.low - UNDER_IT };
-        if (self.down == 0.0 && self.up == 0.0) || !(bottom..TOP).contains(&p[2]) || p[1] >= LINE {
+        if (self.down == 0.0 && self.up == 0.0 && self.close == 0.0) || !(bottom..TOP).contains(&p[2]) || p[1] >= LINE {
             return p;
         }
         let (turn, far) = polar(p);
@@ -243,18 +290,17 @@ impl Fit {
         } else if z < self.edge {
             let on = (z - self.low) / (self.edge - self.low);
             self.up * (1.0 - on) - self.down * on
+        } else if self.free {
+            -self.down
         } else {
             -self.down * (TOP - z) / (TOP - self.edge)
         };
         let to_z = z + by * share;
+        let ends = self.edge.min(TOP - FADES);
         // The sides and the way off the skin: at the breasts only, and softly out from there.
-        let here = ease((z - bottom) / 0.04) * (1.0 - ease((z - self.edge) / (TOP - self.edge)));
-        let (t, wide) = (turn.abs(), SIDE - BREAST);
-        let by = if t < BREAST {
-            (std::f32::consts::PI * t / BREAST).sin()
-        } else {
-            -(std::f32::consts::PI * ((t - BREAST) / wide).min(1.0)).sin() * wide / BREAST
-        };
+        let here = ease((z - bottom) / 0.04) * (1.0 - ease((z - ends) / (TOP - ends)));
+        let t = turn.abs();
+        let by = if t < BREAST { (std::f32::consts::PI * t / BREAST).sin() } else { -drawn_in(t) };
         let to_turn = turn + turn.signum() * by * self.narrow * here;
         // Down along her front, as far off it as before or closer.
         let off = if off > 0.0 { off * (1.0 - self.close * here * share) } else { off };
@@ -351,6 +397,19 @@ mod tests {
             assert!(all.windows(2).all(|w| w[1] > w[0] + 0.0005), "{to} {straps} {all:?}");
             assert!(all[0] >= MIDDLE + LEAST - 0.006 && to - all[0] > 0.014 && all[3] == to, "{to} {straps} {all:?}");
         }
+    }
+
+    #[test]
+    fn what_nothing_holds_up_goes_down_to_the_middle_and_what_covers_all_lies_closer() {
+        // A tube that covers all of the breasts is a band around their middle in the smallest size.
+        let (p, f) = top(0.188, 0.342, false);
+        let fit = Fit::new(&p, &f, 0.5);
+        let front = |z: f32| p.iter().filter(|q| (q[2] - z).abs() < 1e-4 && q[0].abs() < 0.08).map(|q| fit.moved(*q)[2]).fold(f32::MIN, f32::max);
+        assert!(fit.free && front(0.342) < MIDDLE + 0.03 && front(0.188) > 0.21, "{fit:?}");
+        let (p, f) = top(0.05, 0.43, false);
+        let fit = Fit::new(&p, &f, 0.5);
+        let off = |q: V| { let (t, r) = polar(q); r - chest(t, q[2]) };
+        assert!(p.iter().filter(|q| (q[2] - 0.27).abs() < 0.03 && q[0].abs() < 0.08).all(|q| { let m = fit.moved(*q); (m[2] - q[2]).abs() < 0.002 && off(m) < off(*q) - 0.001 && off(m) > 0.0005 }), "{fit:?}");
     }
 
     #[test]

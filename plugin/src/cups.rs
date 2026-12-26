@@ -50,7 +50,7 @@ const SAFE: f32 = 0.006;
 pub struct Cups {
     /// Of the skin's points: those of the body around the top, and those of the top.
     low: Vec<u32>,
-    up: Vec<u32>,
+    pub up: Vec<u32>,
     /// The faces of the top, and how far each is to be clear of the skin.
     tris: Vec<([u32; 3], f32)>,
     /// The points next to each one.
@@ -141,6 +141,11 @@ impl Cups {
         let tris = tris.into_iter().zip(within).filter(|t| t.0.iter().all(|v| over[*v as usize].is_some())).map(|(t, within)| (t, if within { CLEAR - INSIDE } else { CLEAR })).collect();
         let size = over.iter().map(|o| o.map_or(1.0, |o| size(&skin.pos, &o.0))).collect();
         Some(Cups { low, up, tris, ring, skin, over, size })
+    }
+
+    /// The faces of the top that are seen from outside, or else those that are only seen from inside.
+    pub fn faces(&self, outside: bool) -> impl Iterator<Item = [u32; 3]> + '_ {
+        self.tris.iter().filter(move |t| (t.1 == CLEAR) == outside).map(|t| t.0.map(|v| self.up[v as usize]))
     }
 
     /// The skin around the top in a pose. `x`: all its points, and maybe more behind them.

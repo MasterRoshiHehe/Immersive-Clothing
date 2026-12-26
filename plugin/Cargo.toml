@@ -1,6 +1,6 @@
 [package]
 name = "ogc-cloth"
-version = "0.2.12"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
@@ -33,5 +33,6 @@ codegen-units = 1
 strip = true
 
 [features]
-# Tops in another size, for 0.3.0.
+default = ["top-size"]
+# Tops in another size.
 top-size = []

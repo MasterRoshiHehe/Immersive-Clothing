@@ -1,5 +1,5 @@
 //! Skin and clothes as one problem for the solver, and the way back from its answer to the points of the game's meshes.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ogc::contact::{Body, Cloth, Radii};
@@ -92,6 +92,8 @@ pub struct Bone {
     pub made: Trs,
 }
 
+/// Skin this near to a tight top as made is under it.
+const UNDER_TOP: f32 = 0.02;
 /// The layer of a garment that counts as skin.
 pub const SUIT: usize = usize::MAX;
 
@@ -275,6 +277,21 @@ fn renumber(names: &mut Vec<u32>, s: &Shape) -> Vec<u16> {
         let i = names.iter().position(|m| m == n).unwrap_or_else(|| { names.push(*n); names.len() - 1 });
         i as u16
     }).collect()
+}
+
+/// The skin for the clothes to stay off. Under a tight top it is left out, and so is the inside of the top: a jacket that came
+/// between the two would be kept off the skin there, under the top, and never find its way out.
+fn outermost(made: &[V3], tris: &[[u32; 3]], cups: &[Cups]) -> Vec<[u32; 3]> {
+    let mut all = tris.to_vec();
+    for c in cups {
+        let (top, inside) = (c.faces(true).collect::<Vec<_>>(), c.faces(false).collect::<HashSet<_>>());
+        let own: HashSet<u32> = c.up.iter().copied().collect();
+        let top = Body::new(made.len(), &top, made);
+        // Beside the rim the nearest place on the top is not straight above or below.
+        let under: Vec<bool> = made.par_iter().map(|p| top.nearest(*p, UNDER_TOP).is_some_and(|(q, n, d)| (*p - q).dot(n).abs() > 0.9 * d)).collect();
+        all.retain(|t| if own.contains(&t[0]) { !inside.contains(t) } else { !t.iter().all(|v| under[*v as usize]) });
+    }
+    all
 }
 
 /// Which points of a mesh the game moves by itself. `parts`: those it is made up of.
@@ -562,9 +579,10 @@ impl Scene {
             if let Some(o) = &s.own { own.extend(own_of(o, &s.made, w, n + at, |b| mine[b as usize])) }
         }
         looks_of(&mut own, &all_made, &all_tris);
+        let body = Body::new(skin_made.len(), &outermost(&skin_made, &skin_tris, &cups), &skin_made);
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, tent, cups, edges, pieces, fine, firm, own, faces: shade::Faces::new(&all_made, &all_tris) }), body: made_body, sim, targets,
+            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, tent, cups, edges, pieces, fine, firm, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }

@@ -273,8 +273,8 @@ fn visible(at: &[Vec<V3>], seen: &[Seen], name: &str) -> String {
     let sides: Vec<HashMap<Spot, usize>> = (0..8).into_par_iter().map(|k| {
         let a = k as f32 * std::f32::consts::FRAC_PI_4;
         let (right, look) = (v3(a.cos(), a.sin(), 0.0), v3(-a.sin(), a.cos(), 0.0));
-        let mut near = vec![(f32::MAX, V3::ZERO, [0u32; 3], false); W * W * layers];
-        for ((s, x), f) in seen.iter().zip(at).zip(&wound) {
+        let mut near = vec![(f32::MAX, V3::ZERO, [0u32; 3], false, 0usize); W * W * layers];
+        for (me, ((s, x), f)) in seen.iter().zip(at).zip(&wound).enumerate() {
             for (t, out) in s.shape.tris.iter().zip(&s.flip) {
                 let c = t.map(|v| x[v as usize]);
                 if (c[1] - c[0]).cross(c[2] - c[0]).dot(look) * f >= 0.0 { continue; }
@@ -290,23 +290,27 @@ fn visible(at: &[Vec<V3>], seen: &[Seen], name: &str) -> String {
                     if u < 0.0 || v < 0.0 || u + v > 1.0 { continue; }
                     let d = q[0].2 + (q[1].2 - q[0].2) * u + (q[2].2 - q[0].2) * v;
                     let e = &mut near[(y as usize * W + x as usize) * layers + s.layer];
-                    if d < e.0 { let m = t.map(|v| s.shape.made[v as usize]); *e = (d, m[0] + (m[1] - m[0]) * u + (m[2] - m[0]) * v, *t, out == f || s.layer == 0) }
+                    if d < e.0 { let m = t.map(|v| s.shape.made[v as usize]); *e = (d, m[0] + (m[1] - m[0]) * u + (m[2] - m[0]) * v, *t, out == f || s.layer == 0, me) }
                 } }
             }
         }
         let mut out = HashMap::<Spot, usize>::new();
         let mut faces = HashMap::<([u32; 3], [u32; 3]), usize>::new();
         let pair = std::env::var("PAIR").map_or((2, 3), |v| (v[..1].parse().unwrap(), v[1..].parse().unwrap()));
+        let mut whose = std::collections::BTreeMap::<(usize, usize), Vec<f32>>::new();
         let mut picture = vec![0u8; if k % 2 == 1 { 0 } else { W * W * 3 }];
         for (i, n) in near.chunks_exact(layers).enumerate() {
             let Some(front) = (0..layers).filter(|l| n[*l].0 < f32::MAX).min_by(|a, b| n[*a].0.total_cmp(&n[*b].0)) else { continue };
             let through = (front + 1..layers).find(|&o| n[o].0 < f32::MAX && n[o].3 && n[front].3 && n[o].0 - n[front].0 < REACH && (n[o].1 - n[front].1).norm() < REACH);
             if let Some(o) = through && (front, o) == pair { *faces.entry((n[front].2, n[o].2)).or_default() += 1; }
-            if let Some(o) = through { let m = n[front].1; *out.entry((front, o, [m.x, m.y, m.z].map(|v| (v * 25.0).round() as i32 * 40))).or_default() += 1; }
+            if let Some(o) = through { whose.entry((n[front].4, n[o].4)).or_default().push(n[o].0 - n[front].0); let m = n[front].1; *out.entry((front, o, [m.x, m.y, m.z].map(|v| (v * 25.0).round() as i32 * 40))).or_default() += 1; }
             if !picture.is_empty() && (front > 0 || through.is_some()) {
                 let c = if through.is_some() { [255, 40, 40] } else { [[0; 3], [60, 60, 90], [235, 235, 235], [70, 110, 180]][front.min(3)] };
                 picture[3 * i..3 * i + 3].copy_from_slice(&c);
             }
+        }
+        if std::env::var("WHOSE").is_ok_and(|w| w == name.trim()) {
+            for ((a, b), mut d) in whose { d.sort_by(f32::total_cmp); println!("WHOSE side {k}: piece {} level {} before piece {} level {}: {} mm2, {:.1} mm half, {:.1} mm 90%", seen[a].piece, seen[a].level, seen[b].piece, seen[b].level, d.len(), d[d.len() / 2] * 1e3, d[d.len() * 9 / 10] * 1e3); }
         }
         if let Ok(want) = std::env::var("FACES") && name.trim() == want {
             let mut f: Vec<_> = faces.into_iter().collect();
@@ -549,6 +553,25 @@ fn main() {
                 film.push((at.clone(), m));
             }
             if std::env::var("NOSEE").is_ok() { continue; }
+            if std::env::var("DEEP").is_ok() && f + 1 == from + frames {
+                let raw = &film.last().unwrap().1;
+                for (b, top) in seen.iter().enumerate().filter(|s| s.1.layer == 0) {
+                    for (o, j) in seen.iter().enumerate().filter(|s| s.1.layer > 0 && s.1.level == 0) {
+                        let mut mixed = at.clone(); mixed[b] = raw[b].clone();
+                        for (how, x) in [("sent", &at), ("game", raw), ("sent over game's top", &mixed)] {
+                            let tris: Vec<[u32; 3]> = top.shape.tris.iter().zip(&top.flip).map(|(t, f)| if *f < 0.0 { [t[0], t[2], t[1]] } else { *t }).collect();
+                            let body = ogc::contact::Body::new(x[b].len(), &tris, &x[b]);
+                            let mut d: Vec<(f32, usize)> = (0..x[o].len()).filter(|&v| { let m = j.shape.made[v]; m.y < -0.08 && m.x.abs() < 0.17 && (0.12..0.32).contains(&m.z) }).filter_map(|v| body.nearest(x[o][v], 0.04).map(|(q, n, _)| ((x[o][v] - q).dot(n) * 1e3, v))).collect();
+                            d.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            if d.is_empty() { continue; }
+                            let mut whole = std::collections::BTreeMap::<[i32; 3], usize>::new();
+                            d.iter().filter(|d| d.0 < -3.0).for_each(|d| { let m = j.shape.made[d.1]; *whole.entry([m.x, m.y, m.z].map(|v| (v * 25.0).round() as i32 * 40)).or_default() += 1; });
+                            println!("   more than 3 mm under, by place as made: {whole:?}");
+                            println!("DEEP {how}: jacket over piece {}: {} points, under it {}, lowest {:.1}, 5% {:.1}, 25% {:.1}, half {:.1}", top.piece, d.len(), d.iter().filter(|d| d.0 < 0.0).count(), d[0].0, d[d.len() / 20].0, d[d.len() / 4].0, d[d.len() / 2].0);
+                        }
+                    }
+                }
+            }
             let say = visible(&at, &seen, "clock");
             let of = |k: &str| say.split(k).nth(1).map_or(0.0, |v| v.split_whitespace().next().unwrap().parse::<f32>().unwrap());
             let v = of("2 over 3: ");
