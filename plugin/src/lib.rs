@@ -11,6 +11,9 @@ pub mod press;
 pub mod bridge;
 pub mod cups;
 pub mod iron;
+pub mod arms;
+pub mod even;
+pub mod lining;
 pub mod tent;
 pub mod ride;
 pub mod scene;
@@ -20,6 +23,7 @@ pub mod fit;
 pub mod size;
 pub mod shade;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub mod straps;
 pub mod trial;
 pub mod wear;
 #[cfg(windows)]

@@ -28,6 +28,8 @@ pub struct Firm {
     out: f32,
     /// Points the game moves by itself: they stay, and what is next to them doesn't go far.
     stays: Vec<bool>,
+    /// Points behind the outside, whose place nobody sees.
+    hidden: Vec<bool>,
     /// Faces side by side, each with all four of their points: the edge between them comes first.
     pairs: Vec<[u32; 4]>,
     /// How long the edge between them is as made.
@@ -70,7 +72,13 @@ impl Firm {
             .filter(|p| angle(made, p) > FLAT).collect();
         let ring = Csr::build(made.len(), edges.iter().flat_map(|e| [(e[0], e[1]), (e[1], e[0])]));
         let long = pairs.iter().map(|p| (made[p[0] as usize] - made[p[1] as usize]).norm()).collect();
-        Firm { ring, long, pairs, edges: edges.into_iter().map(|e| (e, (made[e[0] as usize] - made[e[1] as usize]).norm())).collect(), tris: seen, out, stays }
+        Firm { ring, long, pairs, edges: edges.into_iter().map(|e| (e, (made[e[0] as usize] - made[e[1] as usize]).norm())).collect(), tris: seen, out, hidden: vec![false; made.len()], stays }
+    }
+
+    /// Those points do not count as torn or folded.
+    pub fn hide(mut self, points: impl Iterator<Item = usize>) -> Firm {
+        points.for_each(|v| self.hidden[v] = true);
+        self
     }
 
     /// The game's shape has no folds, so where the cloth has some its points went too different ways: they go more alike.
@@ -118,7 +126,7 @@ impl Firm {
     /// How much of it is torn or folded over against the shape the game gives it, in cm2.
     pub fn spoilt(&self, own: &[V3], x: &[V3]) -> f32 {
         let area = |a: usize, b: usize, c: u32| (x[b] - x[a]).cross(x[c as usize] - x[a]).norm() * 0.5e4;
-        self.pairs.iter().zip(&self.long).map(|(p, made)| {
+        self.pairs.iter().zip(&self.long).filter(|(p, _)| !p.iter().any(|v| self.hidden[*v as usize])).map(|(p, made)| {
             let [a, b] = [p[0], p[1]].map(|v| v as usize);
             let (len, was) = ((x[a] - x[b]).norm(), (own[a] - own[b]).norm().max(*made));
             if len > TORN * was + 2.0 * SLACK || angle(x, p) < FOLDED && angle(own, p) > FLAT { area(a, b, p[2]).min(area(a, b, p[3])) } else { 0.0 }

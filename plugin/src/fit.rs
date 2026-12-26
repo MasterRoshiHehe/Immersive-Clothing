@@ -1,6 +1,6 @@
-//! A top in another size: smaller covers less of her breasts, bigger covers more. In a smaller size its upper edge goes down
-//! over them, a lower edge that ends at the breasts goes up, the cups get narrower and the cloth lies closer. Straps and
-//! shoulders reach further, everything else stays where it is.
+//! A top in a smaller size is too tight: the cloth lies closer, her skin is pressed in under it (by vi_body), and it covers less:
+//! its upper edge goes down over the breasts, a lower edge that ends at them goes up, the cups get narrower. Straps and shoulders
+//! reach further, everything else stays where it is. A bigger size leaves the garment as made.
 //!
 //! A pure function of the garment as made, with nothing of vi_body in it, so that ogc-cloth can use the same file: vi_body
 //! presses her skin where the edges come to lie, ogc-cloth moves the cloth there. Model axes as made: x to her left, y
@@ -21,11 +21,8 @@ const TOP: f32 = 0.415;
 /// straps would be drawn out.
 const MOST: f32 = 0.055;
 const DRAWN: f32 = 0.65;
-/// How far it goes up at the biggest size.
-const UP: f32 = 0.022;
-/// Sizes: as made, the smallest and the biggest.
+/// The smallest size.
 const SMALLEST: f32 = 0.5;
-const BIGGEST: f32 = 1.3;
 /// Tops that nothing holds up end below here.
 const NECK: f32 = 0.365;
 /// Angle from straight ahead where cloth begins to stay in place, and where it does so altogether.
@@ -40,8 +37,6 @@ const BEHIND: f32 = 0.50;
 const RAISED: f32 = 0.030;
 const LEAST_BELOW: f32 = 0.022;
 const UNDER_IT: f32 = 0.060;
-/// How far it goes down at the biggest size.
-const LOWERED: f32 = 0.010;
 /// Angle of the middle of a breast, how far cloth beside it goes towards it at the smallest size, and what it covers to each
 /// side in every size.
 const BREAST: f32 = 0.46;
@@ -53,7 +48,7 @@ const LEAST_BESIDE: f32 = 0.13;
 /// Cloth that ends there and goes on down begins this much further down to do so, or its end would have a corner under the breast.
 const TAPER: f32 = 0.070;
 /// How much closer cloth lies at the smallest size.
-const CLOSER: f32 = 0.5;
+const CLOSER: f32 = 0.65;
 const CLOSEST: f32 = 0.75;
 /// Over the last of the way up to `TOP` that fades out.
 const FADES: f32 = 0.050;
@@ -222,12 +217,12 @@ impl Over {
 }
 
 impl Fit {
-    /// Measure one level of detail, and use the result for all of them. `size`: 1 as made, 0.5 the smallest, 1.3 the
-    /// biggest.
+    /// Measure one level of detail, and use the result for all of them. `size`: 1 and more as made, 0.5 the
+    /// smallest.
     pub fn new(points: &[V], faces: &[[u32; 3]], size: f32) -> Fit {
         /// The parts over the middle of a breast, and how far up from there cloth has to stay.
         const COVERED: [(usize, f32); 3] = [(3, 0.016), (4, 0.019), (5, 0.016)];
-        if !size.is_finite() || (size - 1.0).abs() < 1e-3 {
+        if !size.is_finite() || size > 1.0 - 1e-3 {
             return Fit::default();
         }
         let over = Over::new(points, faces);
@@ -243,10 +238,6 @@ impl Fit {
         // Cloth that goes on down her body has no lower edge here.
         let low = MIDDLE - below;
         let ends = below < (Over::MID as f32 - 1.5) * Over::ROW;
-        if size > 1.0 {
-            let share = ((size - 1.0) / (BIGGEST - 1.0)).min(1.0);
-            return Fit { edge, down: -UP.min(0.5 * (TOP - edge)) * share, low: if ends { low } else { BOTTOM }, up: if ends { -LOWERED * share } else { 0.0 }, ..Fit::default() };
-        }
         let share = ((1.0 - size) / (1.0 - SMALLEST)).min(1.0);
         let up = if ends { (MIDDLE - LEAST_BELOW - low).clamp(0.0, RAISED) } else { 0.0 };
         let from = if up > 0.0 { low } else { BOTTOM };
@@ -398,18 +389,18 @@ mod tests {
     }
 
     #[test]
-    fn a_small_top_ends_lower_and_a_big_one_higher() {
+    fn a_small_top_ends_lower_and_a_big_one_stays() {
         for (to, straps) in [(0.30, false), (0.30, true), (0.28, true), (0.36, false)] {
             let (p, f) = top(0.18, to, straps);
             let end = |size: f32| {
                 let fit = Fit::new(&p, &f, size);
-                assert!(size == 1.0 || (fit.edge - to).abs() < 0.008, "{fit:?} {to}");
+                assert!(size >= 1.0 || (fit.edge - to).abs() < 0.008, "{fit:?} {to}");
                 let row = p.iter().filter(|q| (q[2] - to).abs() < 1e-4 && q[0].abs() < 0.08);
                 row.map(|q| fit.moved(*q)[2]).fold(f32::MIN, f32::max)
             };
-            let all = [0.5, 0.7, 0.9, 1.0, 1.15, 1.3].map(end);
+            let all = [0.5, 0.7, 0.9, 1.0].map(end);
             assert!(all.windows(2).all(|w| w[1] > w[0] + 0.0005), "{to} {straps} {all:?}");
-            assert!(all[0] >= MIDDLE + LEAST - 0.006 && to - all[0] > 0.014 && all[3] == to, "{to} {straps} {all:?}");
+            assert!(all[0] >= MIDDLE + LEAST - 0.006 && to - all[0] > 0.014 && all[3] == to && end(1.15) == to && end(1.3) == to, "{to} {straps} {all:?}");
         }
     }
 
@@ -459,7 +450,7 @@ mod tests {
                 for q in &q {
                     let (t, r) = polar(*q);
                     let off = r - chest(t, q[2]);
-                    assert!((0.0019..0.0041).contains(&off), "{q:?} {off}");
+                    assert!((0.0012..0.0041).contains(&off), "{q:?} {off}");
                 }
             }
         }

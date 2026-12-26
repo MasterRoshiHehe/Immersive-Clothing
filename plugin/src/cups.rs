@@ -24,6 +24,10 @@ const LOW: f32 = 0.0035;
 const INSIDE: f32 = 0.0012;
 /// A point this much lower than it was made goes all the way to its place.
 const SOFT: f32 = 0.004;
+/// Where the skin is pressed in by this much a top lies on it, no higher than that: a tight one, and
+/// looser cloth.
+const PRESSED: f32 = 0.006;
+const ON: [f32; 2] = [0.005, 0.008];
 /// The skin is looked for so far around a point.
 const REACH: f32 = 0.08;
 /// Skin this far from the top as made still counts.
@@ -42,6 +46,14 @@ const GIVES: f32 = 0.7;
 const LONGEST: f32 = 1.7;
 const LITTLE: f32 = 0.05;
 const HELD: usize = 10;
+/// Where else than in the middle the skin may come through a face, when that is wider than this and its middle closer.
+const LOOKS: [[f32; 3]; 3] = [[0.45, 0.45, 0.10], [0.10, 0.45, 0.45], [0.45, 0.10, 0.45]];
+const WIDE: f32 = 0.00005;
+const ROUND: f32 = 0.006;
+/// There it is to be this much further off: the near mesh of the skin is rounder still.
+const MORE: f32 = 0.0015;
+/// And no skin further off than this matters there.
+const NEXT_TO: f32 = 0.012;
 /// How often the faces are looked at.
 const ROUNDS: usize = 2;
 /// A breast made bigger has the cloth further off by as much, but no more than this.
@@ -168,7 +180,10 @@ impl Cups {
     fn clear(&self, skin: &Body, p: &mut [V3], close: &mut [bool], less: f32) {
         for _ in 0..ROUNDS {
             let out: Vec<(usize, f32, V3)> = self.tris.par_iter().enumerate().with_min_len(64).filter(|t| t.1.0.iter().any(|v| close[*v as usize])).filter_map(|(k, (t, clear))| {
-                let (h, n) = height(skin, (p[t[0] as usize] + p[t[1] as usize] + p[t[2] as usize]) / 3.0, 0.03)?;
+                let mid = height(skin, sum(p, (t, &[1.0 / 3.0; 3])), 0.03)?;
+                // Dear, so only of a wide face on the outside that is close.
+                let wide = *clear == CLEAR && mid.0 < ROUND && size(p, t) > WIDE;
+                let (h, n) = LOOKS.iter().take(if wide { 3 } else { 0 }).filter_map(|w| height(skin, sum(p, (t, w)), NEXT_TO)).map(|(h, n)| (h - MORE, n)).chain([mid]).min_by(|a, b| a.0.total_cmp(&b.0))?;
                 (h < clear - less).then_some((k, clear - less - h, n))
             }).collect();
             // Once more only where something moved.
@@ -200,6 +215,15 @@ impl Cups {
         self.up.iter().zip(by).for_each(|(v, by)| x[at(v)] = was[at(v)] + by);
     }
 
+    /// How much of the outside of the near mesh lies in the skin at the points for which `at_all` is true, in cm2.
+    pub fn inside(&self, skin: &Body, from: usize, x: &[V3], at_all: impl Fn(usize) -> bool + Sync) -> f32 {
+        let p = |v: &u32| x[self.up[*v as usize] as usize - from];
+        self.tris.par_iter().with_min_len(64).filter(|t| t.1 == CLEAR && t.0.iter().any(|v| at_all(self.up[*v as usize] as usize - from))).filter_map(|(t, _)| {
+            let [a, b, c] = [p(&t[0]), p(&t[1]), p(&t[2])];
+            (height(skin, (a + b + c) / 3.0, 0.03)?.0 < 0.0).then(|| (b - a).cross(c - a).norm() * 0.5e4)
+        }).sum()
+    }
+
     /// The near mesh was drawn together from `was` to `x`: what this took into the skin comes out again, no point by more than it
     /// was drawn. Where skin meets skin the way out is not sure, and more than that would fold the cloth.
     pub fn clear_drawn(&self, skin: &Body, from: usize, x: &mut [V3], was: &[V3], own: &[V3], least: f32) {
@@ -229,11 +253,21 @@ impl Cups {
 
     /// `x`: all points of the skin in a pose.
     pub fn keep(&self, x: &mut [V3]) {
-        self.keep_low(&self.skin(x), x, |_| false)
+        self.keep_low(&self.skin(x), x, |_| false, |_| 0.0)
     }
 
-    /// The same, but the points for which `low` is true may lie as low as an edge does.
-    pub fn keep_low(&self, skin: &Body, x: &mut [V3], low: impl Fn(usize) -> bool) {
+    /// The same, but the points for which `low` is true may lie as low as an edge does. `pressed`: how far each point of the skin
+    /// is pressed in: by what lies on it, so that goes in with it.
+    pub fn keep_low(&self, skin: &Body, x: &mut [V3], low: impl Fn(usize) -> bool, pressed: impl Fn(usize) -> f32) {
+        self.go(skin, x, low, pressed, true)
+    }
+
+    /// Looser cloth: only what goes in with the skin.
+    pub fn press(&self, skin: &Body, x: &mut [V3], pressed: impl Fn(usize) -> f32) {
+        self.go(skin, x, |_| false, pressed, false)
+    }
+
+    fn go(&self, skin: &Body, x: &mut [V3], low: impl Fn(usize) -> bool, pressed: impl Fn(usize) -> f32, keep: bool) {
         let mut p: Vec<V3> = self.up.iter().map(|v| x[*v as usize]).collect();
         let made: Vec<f32> = self.over.iter().zip(&self.size).zip(&self.up).map(|((o, was), v)| o.map_or(0.0, |o| {
             let h = o.2 * (size(&skin.pos, &o.0) / was.max(1e-12)).sqrt().clamp(1.0, BIGGER);
@@ -241,11 +275,21 @@ impl Cups {
         })).collect();
         // How much of the way each point goes.
         let (mut share, mut close): (Vec<f32>, Vec<bool>) = p.par_iter().zip(&self.over).zip(&made).with_min_len(64).map(|((p, over), made)| {
-            if over.is_none() { return (0.0, false); }
+            if over.is_none() || !keep { return (0.0, false); }
             let h = height(skin, *p, REACH).map_or(f32::MAX, |h| h.0);
             let s = ((made - h) / SOFT).clamp(0.0, 1.0);
             (s * s * (3.0 - 2.0 * s), h < SAFE)
         }).unzip();
+        let mut made = made;
+        for ((share, over), made) in share.iter_mut().zip(&self.over).zip(&mut made) {
+            let Some((t, w, _)) = over else { continue };
+            let by = (t.iter().zip(w).map(|(v, w)| pressed(self.low[*v as usize] as usize) * w).sum::<f32>() / PRESSED).clamp(0.0, 1.0);
+            if by > 0.0 {
+                let by = by * by * (3.0 - 2.0 * by);
+                *share = share.max(by);
+                *made += (made.min(ON[usize::from(!keep)]) - *made) * by;
+            }
+        }
         if share.iter().all(|s| *s == 0.0) {
             return;
         }
