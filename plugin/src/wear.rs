@@ -403,6 +403,11 @@ fn hers(models: &[Model]) -> bool {
     all.peek().is_some() && all.all(|g| g.streams.iter().any(|s| s.slot == SKIN_ONLY))
 }
 
+/// Whether a point as made is in front of the breasts.
+fn over(p: &V3) -> bool {
+    p.y < -0.06 && p.x.abs() < 0.15 && (0.15..0.3).contains(&p.z)
+}
+
 /// `on_person`: the bones of the person's own skeleton. Of each piece the middle drawable is the one worked with: the near
 /// one has two to three times the points for the same shape. The others follow it.
 ///
@@ -433,7 +438,6 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         let legs = shape.hang.iter().flatten().any(|h| h.1 > 0.0 && leg[h.0 as usize]);
         shape.trunk = hands && !legs;
         shape.drawables = group.iter().map(|f| f.at).collect();
-        let over = |p: &V3| p.y < -0.06 && p.x.abs() < 0.15 && (0.15..0.3).contains(&p.z);
         if !hers && !shape.trunk && (is != Is::Other || skin > SUIT) {
             shape.across = crate::tent::across(&shape.made, &shape.tris);
         }
@@ -466,6 +470,14 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             Is::Other => continue,
         }
         out.bones.extend(group.iter().flat_map(|f| f.bones.iter().copied()));
+    }
+    // Over a top vi_body takes an open jacket from the game's sheet. Over bare skin nobody does, and the sheet holds its front to
+    // where her breasts were as made. A blazer may be too narrow to count as covering them.
+    let lies = |s: &Shape| s.across == Some(false) || s.across.is_none() && !s.trunk && s.parts[..s.main].iter().zip(&s.places).flat_map(|(p, at)| p.loose.iter().zip(at)).filter(|(l, p)| **l && over(p)).count() > CUPS;
+    let mut chest: Vec<&mut Shape> = out.cloth.iter_mut().filter(|s| s.moves() || lies(s)).chain(out.skin.iter_mut().filter(|s| s.moves())).collect();
+    if let [one] = chest.as_mut_slice() && lies(one) && one.parts.iter().all(|p| p.taken.is_none()) {
+        one.parts.iter_mut().zip(&one.places).for_each(|(p, at)| p.take(at));
+        if one.parts.iter().any(|p| p.taken.is_some()) { out.said.push("open over bare skin: its front is taken from the game's sheet".into()) }
     }
     out
 }

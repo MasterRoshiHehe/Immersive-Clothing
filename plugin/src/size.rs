@@ -109,6 +109,20 @@ pub extern "system" fn ogc_cloth_size(drawable: u64) -> f32 {
     SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(&(drawable as usize)).copied()).unwrap_or(1.0)
 }
 
+static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether clothes are looked after at all.
+pub fn on(is: bool) {
+    ON.store(is, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For vi_body, which makes her breasts smaller under clothes that can't hold them: 1 when what is worn in one layer holds them
+/// at full size, 2 when a jacket over a top does, 3 for both. Jackets do not yet. Any thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn ogc_cloth_full_size() -> i32 {
+    i32::from(ON.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

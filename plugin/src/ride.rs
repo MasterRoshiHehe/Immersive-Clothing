@@ -34,8 +34,8 @@ const ROOM: f32 = 0.008;
 const CLEAR: f32 = 0.0015;
 /// Farthest one hold moves a point.
 const MOST: f32 = 0.05;
-/// A way longer than this is none.
-const FAR: f32 = 0.2;
+/// A way longer than this is none. On bones that make things a third as big a way of 10 cm is one of 30.
+const FAR: f32 = 0.5;
 /// Seconds in which most of the way from one answer to the next is gone.
 const FADE: f32 = 0.15;
 /// The same for cloth that comes forward between the breasts.
@@ -702,14 +702,18 @@ impl Rig {
             // Sharp lines out, last of all: what comes after would make some again. Dear, and slow to change: it has its turn less
             // often, and goes along on the bones in between.
             if ironed.is_empty() || turn.frame == usize::MAX || now && (turn.frame / 2 + i) % IRONED == 0 {
-                let from = x.clone();
+                let mut from = x.clone();
+                // Nothing before kept the near mesh of looser cloth out of the skin: it only follows the one that was.
+                if let (None, Some(guard)) = (&f.cups, &f.guard) {
+                    guard.clear_all(skin.get_or_insert_with(|| guard.skin(&s.dressed)), s.bare.len(), &mut from, &x, &own, |v| !f.firm.stays(v));
+                }
                 let mut all = from.clone();
                 // Looser cloth stays in front of where it was: another garment may be under it, and the skin next to it may be that of
                 // another fold.
                 let before = |v: usize, n: V3| Some((from[v] - n * DOWN, n));
                 match f.cups.as_ref().or(f.guard.as_ref()) {
                     Some(cups) => {
-                        let skin = &*skin.get_or_insert_with(|| cups.skin(&s.bare));
+                        let skin = &*skin.get_or_insert_with(|| cups.skin(if f.cups.is_some() { &s.bare } else { &s.dressed }));
                         let tight = f.cups.is_some();
                         f.iron.smooth(&own, &mut all, |v, p, n| if tight { cups.below(skin, p) } else { before(v, n) });
                         let moved: Vec<bool> = all.iter().zip(&from).map(|(a, b)| a != b).collect();
@@ -720,7 +724,8 @@ impl Rig {
                 // Loose cloth has lines that were there before, and evening those out may leave more than it takes. Then it is let be.
                 let worth = f.iron.lines(&all) < f.iron.lines(&from) * if ironed.iter().any(|d| *d != V3::ZERO) { WORTH[1] } else { WORTH[0] };
                 if !worth { all.clone_from(&from) }
-                *ironed = all.iter().zip(&from).zip(&a).map(|((x, o), a)| if x == o { V3::ZERO } else { a.undo_way(*x - *o).filter(|d| d.is_finite()).unwrap_or(V3::ZERO) }).collect();
+                f.firm.flat_again(&own, &x, &mut all);
+                *ironed = all.iter().zip(&x).zip(&a).map(|((x, o), a)| if x == o { V3::ZERO } else { a.undo_way(*x - *o).filter(|d| d.is_finite()).unwrap_or(V3::ZERO) }).collect();
             }
             go_over(even, ironed, share);
             x.iter_mut().zip(&*even).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, d), a)| *x = *x + a.way(*d));

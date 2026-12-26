@@ -515,6 +515,12 @@ impl Scene {
         let (mut pieces, mut of, mut cups, mut fine) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut firm = Vec::new();
         let mut total = n + skin_made.len();
+        // What looser cloth is kept off: her skin, and a tight top in place of the skin under it.
+        for (at, s, w, laid) in suits.iter().filter(|s| s.1.cups) {
+            cups.extend(Cups::new(&skin_made, &sleeved(&trunk, &[(laid, &w.tris)]), &w.tris.iter().map(|t| t.map(|v| v + *at as u32)).collect::<Vec<_>>(), true));
+        }
+        let tops = suits.iter().filter(|s| s.1.cups).flat_map(|(at, _, w, _)| w.tris.iter().map(|t| t.map(|v| v + *at as u32)));
+        let upper = outermost(&skin_made, &trunk.iter().copied().chain(tops).collect::<Vec<_>>(), &cups);
         let mut across = |s: &Shape, range: std::ops::Range<usize>, tris: &[[u32; 3]], laid: &[V3], layer: usize, w: &Welded, of: &mut Vec<_>, targets: &mut Vec<Target>| {
             let near = s.near.as_ref().filter(|_| s.across.is_some() || s.cups).map(|near| (near, weld(&near.made, &near.tris)));
             let mut all = follow(s, &names, w, laid, range.start as u32, layer, near.as_ref().map(|n| &n.1));
@@ -536,8 +542,8 @@ impl Scene {
                     t.of.iter_mut().filter(|v| v.1 != STAYS.1).for_each(|v| v.0 = v.0.map(|v| v + total as u32));
                 }
                 total += made.len();
-                // Looser cloth is only kept off the skin where its sharp lines are taken out.
-                let guard = known.then(|| Cups::new(&[skin_made.as_slice(), &made].concat(), &sleeved(&trunk, &[(&made, &own.tris)]), &own.tris.iter().map(|t| t.map(|v| v + skin_made.len() as u32)).collect::<Vec<_>>())).flatten();
+                // Looser cloth is brought out of the skin less often, together with its sharp lines.
+                let guard = known.then(|| Cups::new(&[skin_made.as_slice(), &made].concat(), &sleeved(if layer == SUIT { &trunk } else { &upper }, &[(&made, &own.tris)]), &own.tris.iter().map(|t| t.map(|v| v + skin_made.len() as u32)).collect::<Vec<_>>(), s.cups)).flatten();
                 let (keep, guard) = if s.cups { (guard, None) } else { (None, guard) };
                 let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, &near.made, &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
                 fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_own(from_own, &own.tris));
@@ -553,9 +559,6 @@ impl Scene {
             let from = n + at;
             all_tris.extend(w.tris.iter().map(|t| t.map(|v| v + from as u32)));
             firm.push(Firm::new(&all_made, &w.tris.iter().map(|t| t.map(|v| v + from as u32)).collect::<Vec<_>>(), &made_body, [vec![false; from], stays(s, w, 0..s.main)].concat()));
-            if s.cups {
-                cups.extend(Cups::new(&skin_made, &sleeved(&trunk, &[(laid, &w.tris)]), &w.tris.iter().map(|t| t.map(|v| v + *at as u32)).collect::<Vec<_>>()));
-            }
             across(s, from..from + laid.len(), &w.tris, laid, SUIT, w, &mut of, &mut targets);
         }
         // Open jackets and shirts hang as they like. What lies over the breasts and what is worn on the skin lies on.

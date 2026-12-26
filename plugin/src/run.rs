@@ -166,6 +166,7 @@ pub fn run() -> ! {
     log.say(&format!("ogc-cloth {} started", env!("CARGO_PKG_VERSION")));
     let mut file = File::default();
     let mut settings = file.read(&folder).unwrap_or_default();
+    crate::size::on(settings.enabled);
     log.say(&format!("{settings:?}"));
     WIDE.store(settings.wide, Relaxed);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(settings.threads).start_handler(|_| crate::calm()).build();
@@ -251,6 +252,7 @@ pub fn run() -> ! {
             if let Some(new) = file.read(&folder) {
                 log.say(&format!("{new:?}"));
                 settings = new;
+                crate::size::on(settings.enabled);
                 WIDE.store(settings.wide, Relaxed);
                 refused.clear();
                 again = 0;

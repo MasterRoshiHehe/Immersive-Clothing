@@ -13,6 +13,8 @@ use crate::tent::numbered;
 /// As made, a point lies on the skin when it is closer than this and no deeper under it than that.
 const NEAR: f32 = 0.018;
 const UNDER: f32 = 0.008;
+/// The same for looser cloth, which is only brought out of the skin where it is in it.
+const LOOSE: [f32; 2] = [0.060, 0.030];
 /// Least height over the skin that is kept: the near mesh of the skin is not quite the one worked with. What was made up to
 /// twice as high is a little higher than that, so that a thin strap keeps its two sides apart.
 const LEAST: f32 = 0.0025;
@@ -104,8 +106,9 @@ pub fn together(ring: &[Vec<u32>], x: impl Fn(usize) -> V3, own: impl Fn(usize) 
 }
 
 impl Cups {
-    /// `made`: all the skin as made. `body` and `top`: the faces of her trunk and of the top.
-    pub fn new(made: &[V3], body: &[[u32; 3]], top: &[[u32; 3]]) -> Option<Cups> {
+    /// `made`: all the skin as made. `body` and `top`: the faces of her trunk and of the top. `tight`: it lies on her.
+    pub fn new(made: &[V3], body: &[[u32; 3]], top: &[[u32; 3]], tight: bool) -> Option<Cups> {
+        let [near, under] = if tight { [NEAR, UNDER] } else { LOOSE };
         let (up, tris) = numbered(top.iter().copied());
         let at = |points: &[u32]| points.iter().map(|v| made[*v as usize]).collect::<Vec<V3>>();
         let own = at(&up);
@@ -125,10 +128,10 @@ impl Cups {
         let mut inside = vec![true; own.len()];
         tris.iter().zip(&within).filter(|t| !t.1).for_each(|(t, _)| t.iter().for_each(|v| inside[*v as usize] = false));
         let over: Vec<_> = own.par_iter().zip(&inside).map(|(p, inside)| {
-            let (t, w) = skin.on(*p, NEAR)?;
+            let (t, w) = skin.on(*p, near)?;
             let h = (*p - sum(&skin.pos, (&t, &w))).dot(sum(&skin.vert_n, (&t, &w)).normalized());
             let least = |h: f32| if h < 2.0 * LEAST { LEAST + h * h / (4.0 * LEAST) } else { h };
-            (h > -UNDER).then_some((t, w, least(h.max(0.0)) - if *inside { INSIDE } else { 0.0 }))
+            (h > -under).then_some((t, w, least(h.max(0.0)) - if *inside { INSIDE } else { 0.0 }))
         }).collect();
         let mut ring = vec![Vec::new(); up.len()];
         for t in &tris {
@@ -276,7 +279,7 @@ mod tests {
         let sheet = |up: f32| (0..121).map(|k| v3((k % 11) as f32 * 0.01, (k / 11) as f32 * 0.01, up)).collect::<Vec<_>>();
         let faces = |from: u32| (0..100).flat_map(|i| { let a = from + i / 10 * 11 + i % 10; [[a, a + 1, a + 11], [a + 1, a + 12, a + 11]] }).collect::<Vec<_>>();
         let made = [sheet(0.0), sheet(0.006)].concat();
-        let cups = Cups::new(&made, &faces(0), &faces(121)).unwrap();
+        let cups = Cups::new(&made, &faces(0), &faces(121), true).unwrap();
         // Nothing moves: nothing to do.
         let mut x = made.clone();
         cups.keep(&mut x);

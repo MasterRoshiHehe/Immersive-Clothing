@@ -94,6 +94,27 @@ impl Firm {
         }
     }
 
+    /// Points that went from `was` to `x` one by one may have folded the cloth over or torn it: there they go back, as far as it
+    /// takes. `own`: where the game has them.
+    pub fn flat_again(&self, own: &[V3], was: &[V3], x: &mut [V3]) {
+        let torn = |x: &[V3], p: &[u32; 4], made: f32| {
+            let [a, b] = [p[0], p[1]].map(|v| v as usize);
+            (x[a] - x[b]).norm() > TORN * (own[a] - own[b]).norm().max(made) + 2.0 * SLACK
+        };
+        for round in 0..EVENED {
+            let folded: Vec<&[u32; 4]> = self.pairs.par_iter().zip(&self.long).with_min_len(2048).filter(|(p, _)| p.iter().any(|v| x[*v as usize] != was[*v as usize]))
+                .filter(|(p, made)| angle(x, p) < FOLDED && angle(was, p) >= FOLDED || torn(x, p, **made) && !torn(was, p, **made)).map(|p| p.0).collect();
+            if folded.is_empty() {
+                return;
+            }
+            let mut near: Vec<u32> = folded.iter().flat_map(|p| p.iter()).flat_map(|v| self.ring.get(*v as usize).iter().chain([v])).copied().collect();
+            near.sort_unstable();
+            near.dedup();
+            let share = if round < EVENED / 2 { 0.5 } else { 0.0 };
+            near.iter().map(|v| *v as usize).for_each(|v| x[v] = was[v] + (x[v] - was[v]) * share);
+        }
+    }
+
     /// How much of it is torn or folded over against the shape the game gives it, in cm2.
     pub fn spoilt(&self, own: &[V3], x: &[V3]) -> f32 {
         let area = |a: usize, b: usize, c: u32| (x[b] - x[a]).cross(x[c as usize] - x[a]).norm() * 0.5e4;
@@ -119,7 +140,7 @@ impl Firm {
         (0..self.ring.start.len() - 1).filter(|v| !self.ring.get(*v).is_empty())
     }
 
-    fn stays(&self, v: usize) -> bool {
+    pub fn stays(&self, v: usize) -> bool {
         self.stays.get(v).copied().unwrap_or(false)
     }
 
@@ -206,6 +227,18 @@ mod tests {
         firm.keep(&made, &mut x);
         assert!(firm.spoilt(&made, &x) < 0.5, "{}", firm.spoilt(&made, &x));
         assert!((0..11).chain([60]).all(|v| x[v] == made[v]));
+    }
+
+    #[test]
+    fn points_that_fold_or_tear_the_cloth_go_back_and_others_do_not() {
+        let (made, firm) = cloth(Vec::new());
+        let gone = |by: V3, of: std::ops::Range<usize>| { let mut x = made.clone(); of.for_each(|v| x[v] = x[v] + by); let was = x.clone(); firm.flat_again(&made, &made, &mut x); (was, x) };
+        for by in [v3(0.0, 0.025, 0.002), v3(0.0, 0.0, 0.05)] {
+            let (was, x) = gone(by, 11..22);
+            assert!(firm.spoilt(&made, &was) > 1.0 && firm.spoilt(&made, &x) < 0.1, "{} {}", firm.spoilt(&made, &was), firm.spoilt(&made, &x));
+        }
+        let (was, x) = gone(v3(0.0, 0.0, 0.002), 11..22);
+        assert_eq!(was, x);
     }
 
     #[test]

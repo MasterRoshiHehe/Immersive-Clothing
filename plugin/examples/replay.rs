@@ -5,7 +5,7 @@
 //!                                                          `with`, files whose clothing bones are as those worn
 //!       `mark` marks.log outfit-NN.bin game-NN.bin [outfit-NN.bin...]  what 0.2.1 and later save at the key for a clip report; also
 //!                                                          measures the meshes as the mod had sent them (`sent`)
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use ogc::distance::point_triangle;
@@ -338,7 +338,7 @@ fn visible(at: &[Vec<V3>], seen: &[Seen], name: &str) -> String {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let c = match a[1].as_str() { "run" => run(&a[2..]), "mark" => mark(&a[2..]), _ => fake(&a[2..]) };
+    let mut c = match a[1].as_str() { "run" => run(&a[2..]), "mark" => mark(&a[2..]), _ => fake(&a[2..]) };
     let t = Instant::now();
     let mine = records(c.data, None).unwrap();
     let mut rest = Rest(mine.iter().copied().collect::<HashMap<_, _>>());
@@ -353,6 +353,43 @@ fn main() {
     if std::env::var("NOMARKS").is_ok() { worn.cloth.iter_mut().flat_map(|s| &mut s.parts).for_each(|p| p.loose.fill(false)); }
     worn.said.iter().for_each(|s| println!("{s}"));
     for (n, m) in &worn.bones { rest.0.entry(*n).or_insert(*m); }
+    let donor: HashMap<u32, Trs> = std::env::var("DONOR").map_or(Default::default(), |f| std::fs::read_to_string(f).unwrap().lines().map(|l| { let mut w = l.split(' '); let n = w.next().unwrap().parse().unwrap(); let v: Vec<f32> = w.map(|v| v.parse().unwrap()).collect(); (n, Trs { q: [v[0], v[1], v[2], v[3]], t: v3(v[4], v[5], v[6]), s: v3(v[7], v[8], v[9]) }) }).collect());
+    let known: HashSet<u32> = c.names.iter().copied().collect();
+    if let Some(k) = c.names.iter().position(|n| *n == 0xfa0cc6e4) {
+        for (n, t) in donor.iter().filter(|d| !known.contains(d.0) && rest.below(*d.0, &[0xfa0cc6e4])) {
+            c.names.push(*n);
+            c.poses.iter_mut().for_each(|p| { let at = Trs::of(&p[k].matrix().after(&t.matrix())); p.push(at) });
+        }
+    }
+    // BREAST=1.087: the breasts that much bigger about their own bones (from the clip-report thread), and the clothes' bones that go with them.
+    let by = var("BREAST", 1.0);
+    if by != 1.0 {
+        let place: HashMap<u32, usize> = c.names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let roots = ["SEC_L_Full_Breast", "SEC_R_Full_Breast"].map(ogc_cloth::bones::joaat);
+        let body = worn.skin.iter().max_by_key(|s| s.made.len()).unwrap();
+        let undo: HashMap<u32, Aff> = body.names.iter().filter_map(|n| Some((*n, rest.whole(*n)?.inverse()?))).collect();
+        let skin = |v: usize, pose: &Pose| body.hang[v].iter().filter(|h| h.1 > 0.0).fold(V3::ZERO, |a, h| { let n = body.names[h.0 as usize]; a + pose[place[&n]].matrix().after(&undo[&n]).point(body.made[v]) * h.1 });
+        let with: Vec<(usize, usize)> = c.names.iter().enumerate().filter_map(|(i, n)| {
+            if body.names.contains(n) || !rest.below(*n, &[0xfa0cc6e4]) || rest.below(*n, &roots) { return None }
+            let (made, m) = (rest.whole(*n)?.t, rest.0.get(n)?);
+            if made.y > -0.03 || made.z < 0.1 || made.z > 0.42 || made.x.abs() > 0.19 { return None }
+            // Only those that go with her breasts at all.
+            let up = *place.get(&m.parent?)?;
+            if (c.poses[0][up].matrix().after(&m.local.matrix()).t - c.poses[0][i].t).norm() < 0.005 { return None }
+            let v = (0..body.made.len()).min_by(|a, b| (body.made[*a] - made).norm2().total_cmp(&(body.made[*b] - made).norm2()))?;
+            ((body.made[v] - made).norm() < 0.08).then_some((i, v))
+        }).collect();
+        let mut n_ = 0;
+        for pose in &mut c.poses {
+            let before = pose.clone();
+            for (t, n) in pose.iter_mut().zip(&c.names) {
+                for r in roots.iter().filter(|r| *n == **r || rest.below(*n, &[**r])) { let o = before[place[r]].t; t.t = o + (t.t - o) * by; t.s = t.s * by; n_ += 1; }
+            }
+            let ways: Vec<V3> = with.iter().map(|w| skin(w.1, pose) - skin(w.1, &before)).collect();
+            with.iter().zip(ways).for_each(|(w, d)| pose[w.0].t = pose[w.0].t + d);
+        }
+        println!("breasts x{by}: {n_} bones, {} of the clothes go with them", with.len());
+    }
     for (i, s) in worn.cloth.iter().enumerate() {
         let lost: Vec<String> = s.names.iter().filter(|n| rest.whole(**n).is_none()).map(|n| format!("{n:08x}")).collect();
         let (lo, hi) = s.made.iter().fold((V3::ZERO + s.made[0], s.made[0]), |a, p| (a.0.min(*p), a.1.max(*p)));
@@ -362,7 +399,13 @@ fn main() {
     // PRESS=mm: skin pressed in along a line over the chest at the height LINE, and bulging over it, as vi_body would say it. PRESSED=1: already
     // when the outfit is taken on.
     let (pressed, line) = (var("PRESS", 0.0) / 1e3, var("LINE", 0.25));
-    let way = move |m: V3| -> V3 { let soft = |v: f32| v.clamp(0.0, 1.0) * v.clamp(0.0, 1.0) * (3.0 - 2.0 * v.clamp(0.0, 1.0)); let edge = soft((-0.03 - m.y) / 0.04) * soft((0.17 - m.x.abs()) / 0.04); let u = |z: f32, w: f32| (-((m.z - z) / w).powi(2)).exp(); v3(0.0, edge * pressed * (u(line, 0.008) * 0.5 - u(line + 0.025, 0.018)), 0.0) };
+    // WAYS_OF=file: the press comes from there instead, lines of f32 x y z dx dy dz; each point takes that of the nearest three.
+    let list: Vec<(V3, V3)> = std::env::var("WAYS_OF").map_or(Vec::new(), |f| std::fs::read(f).unwrap().chunks_exact(24).map(|b| { let v = |k: usize| f32::from_le_bytes(b[4 * k..4 * k + 4].try_into().unwrap()); (v3(v(0), v(1), v(2)), v3(v(3), v(4), v(5))) }).collect());
+    let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    let cell = |m: V3| [m.x, m.y, m.z].map(|v| (v / 0.012).floor() as i32);
+    list.iter().enumerate().for_each(|(i, l)| cells.entry(cell(l.0)).or_default().push(i));
+    let from_list = !list.is_empty();
+    let way = move |m: V3| -> V3 { if from_list { let c = cell(m); let mut near: Vec<(f32, usize)> = (0..27).flat_map(|k| cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]).into_iter().flatten()).map(|i| ((list[*i].0 - m).norm2(), *i)).collect(); near.sort_by(|a, b| a.0.total_cmp(&b.0)); let (mut sum, mut all) = (V3::ZERO, 0.0f32); for (d, i) in near.iter().take(3) { let w = 1.0 / (d + 1e-8); sum = sum + list[*i].1 * w; all += w } return if all > 0.0 { sum * (1.0 / all) } else { V3::ZERO }; } let soft = |v: f32| v.clamp(0.0, 1.0) * v.clamp(0.0, 1.0) * (3.0 - 2.0 * v.clamp(0.0, 1.0)); let edge = soft((-0.03 - m.y) / 0.04) * soft((0.17 - m.x.abs()) / 0.04); let u = |z: f32, w: f32| (-((m.z - z) / w).powi(2)).exp(); v3(0.0, edge * pressed * (u(line, 0.008) * 0.5 - u(line + 0.025, 0.018)), 0.0) };
     let mesh = worn.skin.iter().flat_map(|k| k.parts.first().map(|p| (p.at.points, k.made[..p.own.len()].to_vec()))).max_by_key(|p| p.1.iter().filter(|m| m.y < -0.04 && m.x.abs() < 0.15 && (0.2..0.3).contains(&m.z)).count()).unwrap();
     let press = |share: f32| ogc_cloth::press::Press::new(mesh.0, mesh.1.iter().enumerate().map(|(i, m)| (i as u32, way(*m) * share)).filter(|b| b.1.norm() > 1e-5).collect());
     if pressed > 0.0 {
@@ -398,9 +441,40 @@ fn main() {
             }
         }
     };
+    // Better, as clothes' bones on her chest go with it: each goes with the skin next to it. ASMADE=1: not so.
+    const BIG: usize = 1 << 20;
+    let body = worn.skin.iter().max_by_key(|s| s.made.len()).unwrap();
+    let with = |n: u32| -> Option<(Vec<(usize, f32, Aff)>, Aff)> {
+        let made = rest.whole(n)?;
+        let v = (0..body.made.len()).min_by(|a, b| (body.made[*a] - made.t).norm2().total_cmp(&(body.made[*b] - made.t).norm2()))?;
+        if (body.made[v] - made.t).norm() > 0.08 { return None }
+        let on = body.hang[v].iter().filter(|h| h.1 > 0.0).map(|h| { let n = body.names[h.0 as usize]; Some((find(n)?, h.1, rest.whole(n)?.inverse()?)) }).collect::<Option<Vec<_>>>()?;
+        Some((on, made))
+    };
+    let goes = |g: &(Vec<(usize, f32, Aff)>, Aff), pose: &Pose| { let mut m = Aff::ZERO; g.0.iter().for_each(|(i, w, undo)| m.add(&pose[*i].matrix().after(undo), *w)); Trs::of(&m.after(&g.1)) };
+    // DONOR=file: where bones that this person lacks were on her chest in another outfit's report; GIVE=file writes such a file.
+    let chest = find(0xfa0cc6e4);
+    if let (Ok(f), Some(k)) = (std::env::var("GIVE"), chest) {
+        let back = c.poses[0][k].matrix().inverse().unwrap();
+        std::fs::write(f, c.names.iter().zip(&c.poses[0]).map(|(n, t)| { let l = back.after(&t.matrix()); let t = Trs::of(&l); format!("{n} {} {} {} {} {} {} {} {} {} {}\n", t.q[0], t.q[1], t.q[2], t.q[3], t.t.x, t.t.y, t.t.z, t.s.x, t.s.y, t.s.z) }).collect::<String>()).unwrap();
+        return;
+    }
+    let guess: std::cell::RefCell<Vec<(Vec<(usize, f32, Aff)>, Aff)>> = Default::default();
+    let slot = |n: u32| { let old = slot(n); if old.1.is_none() || std::env::var("ASMADE").is_ok() { return old } match with(n) { Some(g) => { let mut all = guess.borrow_mut(); all.push(g); (BIG + all.len() - 1, old.1) } None => old } };
+    if std::env::var("LOST").is_ok() {
+        // How well that tells where the bones are that the person does have.
+        for n in worn.cloth.iter().flat_map(|c| &c.names).chain(c.names.iter()).collect::<HashSet<_>>() {
+            let (Some(i), Some(g), Some(m)) = (find(*n), with(*n), rest.0.get(n)) else { continue };
+            let Some(up) = m.parent.and_then(find) else { continue };
+            if g.1.t.y > -0.03 || g.1.t.z < 0.1 || g.1.t.z > 0.4 || g.1.t.x.abs() > 0.17 { continue }
+            let (is, new, old) = (c.poses[0][i].t, goes(&g, &c.poses[0]).t, c.poses[0][up].matrix().after(&m.local.matrix()).t);
+            println!("LOST {n:08x} at {:.2?}: off by {:.0} mm with the skin, {:.0} as made", g.1.t, (new - is).norm() * 1e3, (old - is).norm() * 1e3);
+        }
+    }
     let slots: Vec<_> = s.names.iter().map(|n| slot(*n)).collect();
+    println!("{} of {} bones guessed from the skin", slots.iter().filter(|s| s.0 >= BIG).count(), slots.len());
     println!("{} of {} bones stay as made", slots.iter().filter(|s| s.1.is_some()).count(), slots.len());
-    let bones = |slots: &[(usize, Option<Trs>)], pose: &Pose| -> Pose { slots.iter().map(|&(i, local)| local.map_or(pose[i], |l| Trs::of(&pose[i].matrix().after(&l.matrix())))).collect() };
+    let bones = |slots: &[(usize, Option<Trs>)], pose: &Pose| -> Pose { slots.iter().map(|&(i, local)| if i >= BIG { goes(&guess.borrow()[i - BIG], pose) } else { local.map_or(pose[i], |l| Trs::of(&pose[i].matrix().after(&l.matrix()))) }).collect() };
 
     // What is looked at: of each piece the drawable with most detail.
     let mut seen: Vec<Seen> = Vec::new();
@@ -483,7 +557,7 @@ fn main() {
         let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
         let mut rider = ogc_cloth::ride::Rider::default();
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
-        let share = |t: f32| if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
+        let share = |t: f32| if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
         let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
         let mut before: Vec<V3> = Vec::new();
         let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
@@ -541,7 +615,8 @@ fn main() {
             }).collect();
             let at: Vec<Vec<V3>> = seen.iter().zip(&shapes).map(|(v, made)| {
                 let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
-                if pressed > 0.0 && v.layer == 0 {
+                // A tight top counts as layer 0 too, but the press is about her skin only.
+                if pressed > 0.0 && v.layer == 0 && !v.shape.moves() {
                     let by = share(when(f + var("LATE", 0.0) as i32));
                     let made: Vec<V3> = made.iter().map(|m| *m + way(*m) * by).collect();
                     return points(&v.shape, &made, &m);
@@ -552,6 +627,14 @@ fn main() {
                 let m: Vec<Vec<V3>> = seen.iter().map(|v| { let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &v.shape.made, &m) }).collect();
                 film.push((at.clone(), m));
             }
+            // OUT=dir: what is worn and the skin as they are at last, and as the game has them: numbers of points and faces, points, points of the
+            // game, faces.
+            if let Ok(to) = std::env::var("OUT") && f + 1 == from + frames { let (now, game) = film.last().unwrap(); for (i, v) in seen.iter().enumerate() {
+                let mut b: Vec<u8> = [now[i].len() as u32, v.shape.tris.len() as u32].iter().flat_map(|n| n.to_le_bytes()).collect();
+                b.extend([&now[i], &game[i], &v.shape.made, &shapes[i]].iter().flat_map(|p| p.iter()).flat_map(|p| [p.x, p.y, p.z]).flat_map(f32::to_le_bytes));
+                b.extend(v.shape.tris.iter().flatten().flat_map(|n| n.to_le_bytes()));
+                std::fs::write(format!("{to}/{i}-layer{}-piece{}-level{}", v.layer, v.piece, v.level), b).unwrap();
+            } return; }
             if std::env::var("NOSEE").is_ok() { continue; }
             if std::env::var("DEEP").is_ok() && f + 1 == from + frames {
                 let raw = &film.last().unwrap().1;
