@@ -355,6 +355,7 @@ pub fn run() -> ! {
                 break;
             }
             if !m.put_all(q, renderer) {
+                log.say(&format!("mesh {i}, {} points at {:#x}, could not be written, starting over", m.part.at.count, m.part.at.points));
                 o.failed = true;
                 break;
             }

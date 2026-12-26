@@ -38,10 +38,11 @@ pub fn pointer(at: usize) -> Option<usize> {
     read::<usize>(at).filter(|&p| plain(p))
 }
 
-/// Writes where the game's own data is. `false`: nothing, or not all of it, could be written.
+/// Writes where the game's own data is, also at places that are no multiple of 8: streams begin there when a mesh has an odd
+/// number of points. `false`: nothing, or not all of it, could be written.
 #[cfg(windows)]
 pub fn write(at: usize, words: &[impl Copy]) -> bool {
     use windows_sys::Win32::System::{Diagnostics::Debug::WriteProcessMemory, Threading::GetCurrentProcess};
     let (mut done, len) = (0, size_of_val(words));
-    plain(at) && unsafe { WriteProcessMemory(GetCurrentProcess(), at as _, words.as_ptr().cast(), len, &mut done) != 0 && done == len }
+    valid(at) && unsafe { WriteProcessMemory(GetCurrentProcess(), at as _, words.as_ptr().cast(), len, &mut done) != 0 && done == len }
 }
