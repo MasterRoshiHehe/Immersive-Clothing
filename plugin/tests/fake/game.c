@@ -102,9 +102,9 @@ int main(int argc, char **argv) {
         int out = at_ > .5 && at_ < .65; if (out != phone) { phone = out; setPhone(out ? 9 : -1); since = GetTickCount64(); if (!out) printf("while the phone was out: %ld refreshes, %.4f ms of script a frame at most\n", calls - calls_out, most_out); printf("%.1f s: phone %s\n", (GetTickCount64() - start) / 1e3, out ? "out" : "away"); }
         if (phone && GetTickCount64() - since < 500) { calls_out = calls; most_out = 0; } if (!phone && calls_back < 0 && since && GetTickCount64() - since > 3000) { calls_back = calls - calls_then; printf("in 3 s after the phone: %ld refreshes\n", calls_back); } if (phone) calls_then = calls;
         static ULONGLONG marked; if (at_ > .7 && asked >= 0) { asked = -1000000000; keybd_event(0x91, 0, 0, 0); marked = GetTickCount64(); } if (marked && GetTickCount64() - marked > 300) { marked = 0; keybd_event(0x91, 0, 2, 0); }
-        /* TRIAL=0.35: Shift + Scroll Lock at that part of the time, for a moment. */
-        static ULONGLONG tried; if (getenv("TRIAL") && !tried && at_ > atof(getenv("TRIAL"))) { tried = GetTickCount64(); keybd_event(0x10, 0, 0, 0); keybd_event(0x91, 0, 0, 0); printf("%.1f s: trial\n", (GetTickCount64() - start) / 1e3); }
-        if (tried > 1 && GetTickCount64() - tried > 200) { tried = 1; keybd_event(0x91, 0, 2, 0); keybd_event(0x10, 0, 2, 0); }
+        /* TRIAL=0.35: Scroll Lock at that part of the time, held for TRIALMS (2500) ms. */
+        static ULONGLONG tried; if (getenv("TRIAL") && !tried && at_ > atof(getenv("TRIAL"))) { tried = GetTickCount64(); keybd_event(0x91, 0, 0, 0); printf("%.1f s: trial\n", (GetTickCount64() - start) / 1e3); }
+        if (tried > 1 && GetTickCount64() - tried > (getenv("TRIALMS") ? atoi(getenv("TRIALMS")) : 2500)) { tried = 1; keybd_event(0x91, 0, 2, 0); }
         QueryPerformanceCounter(&a); tick(); QueryPerformanceCounter(&z);
         double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (phone && ms > most_out) most_out = ms; if (ms > 1) slow++;
         Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;

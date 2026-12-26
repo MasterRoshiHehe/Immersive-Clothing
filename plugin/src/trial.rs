@@ -1,4 +1,4 @@
-//! A trial, only when it is asked for by hand (Shift + Scroll Lock): does the game draw faces that were changed in memory? For
+//! A trial, only when it is asked for by hand (Scroll Lock held for two seconds): does the game draw faces that were changed in memory? For
 //! ten seconds every other face over the chest is left out of what is worn there, then all are put back. Whoever plays sees
 //! whether there were holes. Points stay as they are, and nothing is made larger or smaller.
 use ogc::math::V3;

@@ -36,8 +36,8 @@ const FAIR: u32 = 4;
 const PHONE: Duration = Duration::from_millis(100);
 /// The key for a clip report, Scroll Lock.
 const MARK: i32 = 0x91;
-/// Held down with it: the trial of changed faces.
-const TRIAL: i32 = 0x10;
+/// Held down this long it starts the trial of changed faces. (With Shift, as in 0.3.2, it never started in the real game.)
+const TRIAL: Duration = Duration::from_secs(2);
 const REPORT: Duration = Duration::from_secs(60);
 
 /// A mesh of ours in the game, and what we last put there.
@@ -189,6 +189,7 @@ pub fn run() -> ! {
     let mut again = 0;
     let mut figure: Option<host::Figure> = None;
     let mut key = false;
+    let mut pressed = None;
     let (tell_mark, marks) = std::sync::mpsc::channel::<String>();
     let mut player = None;
     let mut cost = Cost::default();
@@ -381,7 +382,9 @@ pub fn run() -> ! {
         marks.try_iter().for_each(|m| log.say(&m));
         let held = |key| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) } < 0;
         let down = held(MARK);
-        if down && !key && held(TRIAL) && trial.is_none() {
+        if !down { pressed = None } else if !key { pressed = Some(now) }
+        if trial.is_none() && pressed.is_some_and(|p| now - p >= TRIAL) {
+            pressed = None;
             trial = Trial::start(o.meshes.iter().map(|m| &m.part), renderer, &log);
         }
         if down && !std::mem::replace(&mut key, down) && let Some(s) = crate::bones::Skeleton::read(o.skeleton) {
