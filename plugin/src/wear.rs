@@ -18,11 +18,13 @@ const CLOTH: f32 = 0.08;
 const SKIN: f32 = 0.2;
 /// A closed suit that also covers hands and legs hangs on those less, but by more than this.
 const SUIT: f32 = 0.1;
+/// With more points than this in front of the breasts a tight piece is kept over the skin there.
+const CUPS: usize = 50;
 /// More points than this mostly on fingers are hands.
 const HANDS: usize = 100;
 
 /// Room added to the box of a mesh. No point is moved further than `scene::MOST`.
-const MARGIN: f32 = 0.09;
+const MARGIN: f32 = 0.16;
 /// Whether that is done at all.
 pub static WIDE: AtomicBool = AtomicBool::new(true);
 
@@ -60,9 +62,32 @@ pub struct Shape {
     /// How many of the parts make up `made`. The others show the same piece in more or less detail.
     pub main: usize,
     /// Points and faces of the near drawable, when `made` is not from that one: what is seen from close by.
-    pub near: Option<(Vec<V3>, Vec<[u32; 3]>)>,
-    /// As tight as skin and counted as such, but a garment that is closed over the chest: it goes straight across there.
-    pub suit: bool,
+    pub near: Option<Near>,
+    /// Its drawables.
+    pub drawables: Vec<usize>,
+    /// Whether it runs across the gap between the breasts, by its shape alone. `None`: it doesn't cover them.
+    pub across: Option<bool>,
+    /// Her own trunk.
+    pub trunk: bool,
+    /// Tight too and lies over the breasts: it is kept over the skin.
+    pub cups: bool,
+}
+
+impl Shape {
+    /// Whether it counts as skin and is moved all the same.
+    pub fn moves(&self) -> bool {
+        self.cups || self.across.is_some()
+    }
+}
+
+/// The near drawable of a piece: its points, faces and bones, and which of the parts of the shape these are.
+#[derive(Clone, Debug, Default)]
+pub struct Near {
+    pub made: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    pub hang: Vec<[(u16, f32); 8]>,
+    pub names: Vec<u32>,
+    pub parts: std::ops::Range<usize>,
 }
 
 /// One of a mesh's streams, `size` bytes a point.
@@ -148,7 +173,7 @@ impl Part {
         let old: Vec<u64> = all[BOX..HEADER].chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
         let old: [u64; BOX_WORDS] = old.try_into().ok()?;
         let own: Vec<u64> = all.get(p.at as usize..)?.chunks_exact(8).take(g.count).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
-        let loose = match stream(g, all, 20) {
+        let loose = match stream(g, all, 20).filter(|_| cfg!(windows) || std::env::var("NOMARKS").is_err()) {
             Some((b, 16)) => u32s(&b).collect::<Vec<_>>().chunks_exact(4).map(|w| w.iter().any(|v| v >> 12 != 0)).collect(),
             _ => vec![false; g.count],
         };
@@ -346,12 +371,20 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         // Long sleeves hang on the fingers a little as well.
         let hands = shape.hang.iter().filter(|h| h.iter().filter(|h| hand[h.0 as usize]).map(|h| h.1).sum::<f32>() > 0.5).count() > HANDS;
         let legs = shape.hang.iter().flatten().any(|h| h.1 > 0.0 && leg[h.0 as usize]);
-        shape.suit = is != Is::Cloth && skin > SUIT && (legs || !hands) && crate::tent::closed(&shape.made, &shape.tris);
-        let is = if shape.suit { Is::Skin } else { is };
+        shape.trunk = hands && !legs;
+        shape.drawables = group.iter().map(|f| f.at).collect();
+        let over = |p: &V3| p.y < -0.06 && p.x.abs() < 0.15 && (0.15..0.3).contains(&p.z);
+        if !shape.trunk && is != Is::Other || skin > SUIT && !shape.trunk {
+            shape.across = crate::tent::across(&shape.made, &shape.tris);
+        }
+        let is = if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
+        shape.cups = is == Is::Skin && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
+        crate::bridge::note(&shape.drawables, shape.across);
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {
-                shape.near = Some((s.made, s.tris));
+                let from = shape.parts.len();
+                shape.near = Some(Near { made: std::mem::take(&mut s.made), tris: std::mem::take(&mut s.tris), hang: std::mem::take(&mut s.hang), names: std::mem::take(&mut s.names), parts: from..from + s.main });
             }
             if f.word == 0 {
                 s.parts.iter_mut().for_each(|p| p.far = true);
@@ -361,7 +394,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         }
         out.said.push(format!(
             "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game{}",
-            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, if shape.suit { ", closed over the chest" } else { "" },
+            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, match shape.across { Some(a) => if a { ", across the gap" } else { ", not across the gap" }, None => "" },
         ));
         match is {
             Is::Cloth => out.cloth.push(shape),

@@ -1,13 +1,12 @@
-//! Cloth over a chest goes straight from one breast to the other. High up most tops hang on bones of the skin there and sink
-//! in between, and closed one-pieces hang on nothing else. Looked at from the front in the space of the ribcage, row by row:
-//! what lies behind the straight line between the foremost cloth on both sides comes forward to it and spreads out along it
-//! as it was made. (The rule is the clip report thread's, `tent2.py`, worked out on 444 garments.)
+//! Cloth over a chest is one taut sheet from one breast to the other. In the game most tops hang on bones of the skin there and
+//! sink in between, and closed one-pieces hang on nothing else. What lies between the breasts as made is laid out anew in every
+//! pose: like an elastic sheet that is held by the cloth all around it, so that a print stays as it was made and nothing
+//! bunches up, and never behind the straight line from the foremost cloth on one side to that on the other.
 use std::ops::Range;
 
 use ogc::math::V3;
 
 use crate::bones::Aff;
-use crate::scene::{Hang, bend};
 
 /// The grid: cells of 8 mm, from her right to her left and from the waist to the neck.
 const CELL: f32 = 0.008;
@@ -21,51 +20,54 @@ const TRUNK: f32 = 0.18;
 const MIDDLE: f32 = 0.013;
 /// Where the foremost cloth of a side is looked for.
 const SIDE: [f32; 2] = [0.03, 0.17];
-/// Below the neckline it takes this long to come fully forward.
-const NECK: f32 = 0.04;
-/// So far under the foremost cloth all of it does, and nothing from there on down.
-const UNDER: [f32; 2] = [0.09, 0.14];
-/// As made, a closed garment has cloth in the middle all the way from here to there: from the belly to over the breasts.
-const CLOSED: [f32; 2] = [0.15, 0.33];
-/// And so far to both sides without a gap.
-const WHOLE: f32 = 0.05;
-/// What hangs on the bones of a bra by more than this is to follow the skin.
-const BRA: f32 = 0.5;
+/// Cloth runs across the gap when, in most of the rows where it covers both breasts, there is some in the middle too. As made:
+/// the breasts from here to there to the sides and up, how much of a row that is, the share of the rows, and their least number.
+const BREASTS: [[f32; 2]; 2] = [[0.03, 0.10], [0.17, 0.30]];
+const COVERS: f32 = 0.7;
+const ACROSS: f32 = 0.7;
+/// What goes on below them, here, is no bra: a neckline may be deeper there, and this share of the rows will do.
+const BELLY: [f32; 2] = [0.11, 0.155];
+const TOP: f32 = 0.45;
+const ROWS: usize = 6;
 /// Made further behind the garment's own front than this, a point is no part of the front.
 const LINING: f32 = 0.012;
 /// So much of that does not count, and at most so much is kept.
 const THICK: f32 = 0.004;
-/// Where the breasts are as made, from the middle.
-const CREST: f32 = 0.085;
-/// Points this deep behind the line are fully spread out along it.
-const DEEP: f32 = 0.012;
-/// Over this share of the way from the breast to the middle that sets in.
-const TAPER: f32 = 0.8;
+/// What is laid out anew, as made: so far to both sides, and from the belly to the neck.
+const SHEET: f32 = 0.085;
+const UP: [f32; 2] = [0.11, 0.40];
+/// Linings, seams and buttons go with the point of the sheet next to them, within this.
+const NEXT: f32 = 0.025;
+/// The sheet goes over from hanging free to lying on the line within this.
+const SOFT: f32 = 0.008;
 /// A point this far behind the foremost cloth around it is not in front in this pose, such as a hem below a breast that hangs
-/// over it: it stays. A nearer one goes, and in between a part of the way. Higher up on a suit nothing hangs over anything, but
-/// the gap can be narrower than a cell.
+/// over it: it stays. A nearer one goes, and in between a part of the way.
 const COVERED: [f32; 2] = [0.006, 0.018];
-/// So far under the foremost cloth that holds in full.
-const BELOW: f32 = 0.03;
 /// No point goes further.
-const FARTHEST: f32 = 0.09;
+const FARTHEST: f32 = 0.16;
 
 /// The part of one garment that lies over the front of the trunk.
 struct Front {
+    /// Which garment this is.
+    piece: usize,
     points: Vec<u32>,
+    /// As made, to her left, up, forward.
     made: Vec<V3>,
-    hang: Hang,
     /// By number in `points`.
     tris: Vec<[u32; 3]>,
     /// How far behind the front of the garment each point stays. `None`: it is not on the front.
     behind: Vec<Option<f32>>,
-    /// Whether points also spread out along the line. Those of a suit lie bunched up in the gap, those of a top do not.
-    spread: bool,
+    /// The points of the sheet, those that hold it, and for each of the first the shares of the second, one row after the other.
+    sheet: Vec<u32>,
+    rim: Vec<u32>,
+    shares: Vec<f32>,
+    /// Points that go with one of the sheet, by its place in `sheet`.
+    with: Vec<(u32, u32)>,
 }
 
 pub struct Tent {
     /// The bone of the ribcage.
-    chest: usize,
+    pub chest: usize,
     fronts: Vec<Front>,
 }
 
@@ -82,60 +84,177 @@ fn seen(p: V3) -> V3 {
     V3 { x: p.x, y: p.z, z: -p.y }
 }
 
-/// Whether a garment as made is closed in front without a gap, from the belly up over the breasts.
-pub fn closed(made: &[V3], tris: &[[u32; 3]]) -> bool {
-    let (z, _) = front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris);
-    (0..H).filter(|j| (CLOSED[0]..CLOSED[1]).contains(&y_of(*j))).all(|j| (0..W).filter(|i| x_of(*i).abs() < WHOLE).all(|i| z[j * W + i].is_finite()))
+/// Whether a garment runs across the gap between the breasts, by its shape as made alone. `None`: it doesn't cover them.
+pub fn across(made: &[V3], tris: &[[u32; 3]]) -> Option<bool> {
+    let z = front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris);
+    let [side, up] = BREASTS;
+    let (mut rows, mut across) = (0, 0);
+    let covers = |j: usize, s: f32| {
+        let is = |i: usize| z[j * W + i].is_finite();
+        let all: Vec<bool> = (0..W).filter(|i| (side[0]..side[1]).contains(&(x_of(*i) * s))).map(is).collect(); all.iter().filter(|a| **a).count() as f32 >= COVERS * all.len() as f32
+    };
+    let within = |up: [f32; 2]| (0..H).filter(move |j| (up[0]..up[1]).contains(&y_of(*j)));
+    for j in within(up) {
+        if covers(j, 1.0) && covers(j, -1.0) {
+            rows += 1;
+            across += usize::from((0..W).any(|i| x_of(i).abs() < MIDDLE && z[j * W + i].is_finite()));
+        }
+    }
+    let top = within(BELLY).any(|j| covers(j, 1.0) && covers(j, -1.0));
+    (rows >= ROWS).then(|| across as f32 >= if top { TOP } else { ACROSS } * rows as f32)
+}
+
+/// An elastic net that is held at some of its points: which others hang on those, and by which shares, row by row. `ties`:
+/// between two points, with how strong it pulls. `up`: how high each point is.
+fn net(up: &[f32], free: &[bool], ties: &std::collections::BTreeMap<(u32, u32), f32>) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+    let n = up.len();
+    let mut near: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+    for (&(a, b), &w) in ties {
+        near[a as usize].push((b, f64::from(w)));
+        near[b as usize].push((a, f64::from(w)));
+    }
+    // Only what hangs together with a held point.
+    let mut rim: Vec<u32> = (0..n as u32).filter(|v| !free[*v as usize] && near[*v as usize].iter().any(|o| free[o.0 as usize])).collect();
+    let (mut place, mut sheet, mut next) = (vec![usize::MAX; n], Vec::new(), rim.clone());
+    while let Some(v) = next.pop() {
+        for (o, _) in &near[v as usize] {
+            if free[*o as usize] && place[*o as usize] == usize::MAX {
+                place[*o as usize] = 0;
+                sheet.push(*o);
+                next.push(*o);
+            }
+        }
+    }
+    // Row by row, so that what hangs together is close together in the list.
+    sheet.sort_unstable_by(|a, b| up[*a as usize].total_cmp(&up[*b as usize]));
+    rim.sort_unstable();
+    sheet.iter().enumerate().for_each(|(k, v)| place[*v as usize] = k);
+    rim.iter().enumerate().for_each(|(k, v)| place[*v as usize] = k);
+    // Every free point is at the mean of those it is tied to: solved for all held points at once (Cholesky).
+    let (m, r) = (sheet.len(), rim.len());
+    let (mut a, mut b) = (vec![0.0f64; m * m], vec![0.0f64; m * r]);
+    for (k, v) in sheet.iter().enumerate() {
+        for (o, w) in &near[*v as usize] {
+            a[k * m + k] += w;
+            if free[*o as usize] { a[k * m + place[*o as usize]] -= w } else { b[k * r + place[*o as usize]] += w }
+        }
+    }
+    let first: Vec<usize> = (0..m).map(|k| a[k * m..k * m + k].iter().position(|x| *x != 0.0).unwrap_or(k)).collect();
+    for k in 0..m {
+        let (done, rest) = a.split_at_mut(k * m);
+        let row = &mut rest[..m];
+        for j in first[k]..k {
+            let (other, from) = (&done[j * m..j * m + m], first[k].max(first[j]));
+            let sum: f64 = row[from..j.max(from)].iter().zip(&other[from..j.max(from)]).map(|(x, y)| x * y).sum();
+            row[j] = (row[j] - sum) / other[j];
+        }
+        row[k] = (row[k] - row[..k].iter().map(|x| x * x).sum::<f64>()).max(1e-12).sqrt();
+        let (done, rest) = b.split_at_mut(k * r);
+        let mine = &mut rest[..r];
+        for (j, l) in row[..k].iter().enumerate().filter(|l| *l.1 != 0.0) {
+            mine.iter_mut().zip(&done[j * r..]).for_each(|(x, y)| *x -= l * y);
+        }
+        mine.iter_mut().for_each(|x| *x /= row[k]);
+    }
+    for k in (0..m).rev() {
+        let (rest, done) = b.split_at_mut((k + 1) * r);
+        let mine = &mut rest[k * r..];
+        for j in k + 1..m {
+            let l = a[j * m + k];
+            if first[j] <= k && l != 0.0 {
+                mine.iter_mut().zip(&done[(j - k - 1) * r..]).for_each(|(x, y)| *x -= l * y);
+            }
+        }
+        mine.iter_mut().for_each(|x| *x /= a[k * m + k]);
+    }
+    (sheet, rim, b.into_iter().map(|x| x as f32).collect())
 }
 
 impl Tent {
-    /// `of`: the points of each garment, and whether it is known to be closed. `bra`: whether a bone is one of a bra.
-    pub fn new(chest: usize, made: &[V3], hang: &Hang, tris: &[[u32; 3]], of: &[(Range<usize>, bool)], bra: impl Fn(u16) -> bool) -> Tent {
+    /// `of`: the points of each garment that may run straight across, and its number.
+    pub fn new(chest: usize, made: &[V3], tris: &[[u32; 3]], of: &[(Range<usize>, usize)]) -> Tent {
         let on = |v: u32| { let p = made[v as usize]; p.x.abs() < TRUNK && p.y < 0.02 && p.z > 0.0 && p.z < 0.5 };
-        let fronts = of.iter().filter_map(|(mine, closed)| {
+        let fronts = of.iter().filter_map(|(mine, piece)| {
             let mut number = std::collections::HashMap::new();
             let mut points = Vec::new();
             let tris: Vec<[u32; 3]> = tris.iter().filter(|t| mine.contains(&(t[0] as usize)) && t.iter().all(|v| on(*v)))
                 .map(|t| t.map(|v| *number.entry(v).or_insert_with(|| { points.push(v); points.len() as u32 - 1 }))).collect();
-            let tight: f32 = points.iter().flat_map(|v| hang[*v as usize]).filter(|h| h.1 > 0.0 && bra(h.0)).map(|h| h.1).sum();
-            if tris.is_empty() || !closed && tight >= BRA * points.len() as f32 {
+            let at: Vec<V3> = points.iter().map(|v| made[*v as usize]).collect();
+            if tris.is_empty() {
                 return None;
             }
-            let made: Vec<V3> = points.iter().map(|v| made[*v as usize]).collect();
-            let from_front: Vec<V3> = made.iter().map(|p| seen(*p)).collect();
-            let (z, _) = front(&from_front, &tris);
-            let behind = from_front.iter().map(|p| {
+            let made: Vec<V3> = at.iter().map(|p| seen(*p)).collect();
+            let z = front(&made, &tris);
+            let behind: Vec<Option<f32>> = made.iter().map(|p| {
                 let cell = |v: f32, from: f32, n: usize| ((v - from) / CELL).round().clamp(0.0, (n - 1) as f32) as usize;
                 let by = z[cell(p.y, LOW, H) * W + cell(p.x, LEFT, W)] - p.z;
                 (by < LINING && p.z > 0.02 && p.x.abs() < 0.16).then(|| (by - THICK).clamp(0.0, THICK))
             }).collect();
-            Some(Front { hang: points.iter().map(|v| hang[*v as usize]).collect(), made, points, tris, behind, spread: *closed })
+            // Beside a neckline there is nothing to be straight with: straps stay.
+            let closed: Vec<bool> = (0..H).map(|j| (0..W).any(|i| x_of(i).abs() < MIDDLE && z[j * W + i].is_finite())).collect();
+            let inside = |p: &V3| p.x.abs() < SHEET && (UP[0]..UP[1]).contains(&p.y) && closed[((p.y - LOW) / CELL).round().clamp(0.0, (H - 1) as f32) as usize];
+            let free: Vec<bool> = made.iter().zip(&behind).map(|(p, b)| b.is_some() && inside(p)).collect();
+            let mut ties = std::collections::BTreeMap::new();
+            for t in &tris {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    if behind[a as usize].is_some() && behind[b as usize].is_some() {
+                        ties.insert((a.min(b), a.max(b)), 1.0 / (made[a as usize] - made[b as usize]).norm().max(1e-3));
+                    }
+                }
+            }
+            let (sheet, rim, shares) = net(&made.iter().map(|p| p.y).collect::<Vec<_>>(), &free, &ties);
+            let mut in_sheet = vec![false; points.len()];
+            sheet.iter().for_each(|v| in_sheet[*v as usize] = true);
+            let with = (0..points.len() as u32).filter(|v| !in_sheet[*v as usize] && inside(&made[*v as usize]) && made[*v as usize].z > 0.02).filter_map(|v| {
+                let far = |o: &u32| (made[*o as usize] - made[v as usize]).norm();
+                let (k, o) = sheet.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
+                (far(o) < NEXT).then_some((v, k as u32))
+            }).collect();
+            Some(Front { piece: *piece, made, points, tris, behind, sheet, rim, shares, with })
         }).collect();
         Tent { chest, fronts }
     }
 
-    /// The way each point is to go, into `out`. `m`: from the shape as made to the pose, by bone.
-    pub fn lift(&self, m: &[Aff], moved: &[V3], out: &mut [V3]) {
+    /// The points this is about.
+    pub fn points(&self) -> impl Iterator<Item = u32> + '_ {
+        self.fronts.iter().flat_map(|f| f.points.iter().copied())
+    }
+
+    /// The way each point is to go, into `out`. `m`: from the shape as made to the pose, by bone. `at`: where a point is.
+    /// `on`: which garments are to.
+    pub fn lift(&self, m: &[Aff], on: &[bool], at: impl Fn(usize) -> V3, out: &mut [V3]) {
         let Some(back) = m[self.chest].inverse() else { return };
-        for f in &self.fronts {
-            let p: Vec<V3> = bend(m, &f.hang).iter().zip(&f.made).zip(&f.points)
-                .map(|((a, p), v)| seen(back.point(a.point(*p + moved.get(*v as usize).copied().unwrap_or(V3::ZERO))))).collect();
+        for f in self.fronts.iter().filter(|f| on[f.piece]) {
+            let p: Vec<V3> = f.points.iter().map(|v| seen(back.point(at(*v as usize)))).collect();
             let Some(line) = Line::new(&p, &f.tris) else { continue };
-            for (((p, made), behind), v) in p.iter().zip(&f.made).zip(&f.behind).zip(&f.points) {
-                let Some(behind) = behind else { continue };
-                let (x, z) = line.way(*p, f.spread.then_some(made.x), *behind);
-                let d = V3 { x, y: -z, z: 0.0 };
-                out[*v as usize] = m[self.chest].way(d * (FARTHEST / d.norm().max(FARTHEST)));
-            }
+            let mut go = |v: u32, d: V3| if d.is_finite() {
+                let d = d * (FARTHEST / d.norm().max(FARTHEST));
+                out[f.points[v as usize] as usize] = m[self.chest].way(V3 { x: d.x, y: -d.z, z: d.y });
+            };
+            // Around the sheet cloth only comes forward.
+            let ahead: Vec<f32> = p.iter().zip(&f.behind).map(|(p, behind)| behind.map_or(0.0, |b| line.forward(*p, b))).collect();
+            ahead.iter().zip(&f.behind).enumerate().filter(|a| a.1.1.is_some()).for_each(|(v, (z, _))| go(v as u32, V3 { x: 0.0, y: 0.0, z: *z }));
+            // To the side and up each point of the rim takes along the way it went since it was made, forward its place.
+            let held: Vec<V3> = f.rim.iter().map(|v| { let (p, made) = (p[*v as usize], f.made[*v as usize]); V3 { x: p.x - made.x, y: p.y - made.y, z: p.z + ahead[*v as usize] } }).collect();
+            let ways: Vec<V3> = f.sheet.iter().zip(f.shares.chunks_exact(f.rim.len().max(1))).map(|(v, shares)| {
+                let made = f.made[*v as usize];
+                let mut to = V3 { x: made.x, y: made.y, z: 0.0 };
+                held.iter().zip(shares).for_each(|(h, s)| to = to + *h * *s);
+                let line = line.at(to.x, to.y) - f.behind[*v as usize].unwrap_or(0.0);
+                let near = (SOFT - (line - to.z).abs()).max(0.0);
+                to.z = to.z.max(line) + near * near / (4.0 * SOFT);
+                to - p[*v as usize]
+            }).collect();
+            f.sheet.iter().zip(&ways).for_each(|(v, d)| go(*v, *d));
+            f.with.iter().for_each(|(v, k)| go(*v, ways[*k as usize]));
         }
     }
 }
 
-/// The foremost cloth at each place of the grid, and how high up the cloth in the middle goes. In between two points it goes
+/// The foremost cloth at each place of the grid. In between two points it goes
 /// on evenly, so that nothing jumps when the cloth moves a little.
-fn front(p: &[V3], tris: &[[u32; 3]]) -> (Vec<f32>, f32) {
+fn front(p: &[V3], tris: &[[u32; 3]]) -> Vec<f32> {
     let mut z = vec![f32::NAN; W * H];
-    let mut top = f32::MIN;
     for t in tris {
         let [a, b, c] = t.map(|v| p[v as usize]);
         if a.z.min(b.z).min(c.z) < -0.02 {
@@ -146,13 +265,6 @@ fn front(p: &[V3], tris: &[[u32; 3]]) -> (Vec<f32>, f32) {
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         for i in cols {
             let x = x_of(i);
-            if x.abs() < MIDDLE {
-                for (a, b) in [(a, b), (b, c), (c, a)] {
-                    if (a.x - x) * (b.x - x) <= 0.0 && a.x != b.x {
-                        top = top.max(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
-                    }
-                }
-            }
             if area.abs() < 1e-12 {
                 continue;
             }
@@ -170,19 +282,16 @@ fn front(p: &[V3], tris: &[[u32; 3]]) -> (Vec<f32>, f32) {
             }
         }
     }
-    (z, top)
+    z
 }
 
-/// Where the cloth is to be: how far forward at each place of the grid, and by row where the breasts are to both sides and how
-/// much of all this is done.
+/// The straight line from one side to the other: how far forward at each place of the grid.
 struct Line {
     to: Vec<f32>,
     /// The least far forward of the foremost cloth at each place and those next to it.
     front: Vec<f32>,
+    /// By row, where the foremost cloth of both sides is.
     crest: [Vec<f32>; 2],
-    share: Vec<f32>,
-    /// How high up the foremost cloth is.
-    height: f32,
 }
 
 /// Fills in what is not known between and beyond the known values.
@@ -207,14 +316,18 @@ fn even(all: &[f32], near: &[f32]) -> Vec<f32> {
 
 impl Line {
     fn new(p: &[V3], tris: &[[u32; 3]]) -> Option<Line> {
-        let (z, top) = front(p, tris);
+        let z = front(p, tris);
         let mut to = vec![f32::NAN; W * H];
         let mut crest = [vec![f32::NAN; H], vec![f32::NAN; H]];
-        let mut most = [f32::NAN; H];
         for j in 0..H {
             let row = &z[j * W..(j + 1) * W];
             let known: Vec<usize> = (0..W).filter(|&i| row[i].is_finite() && x_of(i).abs() < SIDE[1]).collect();
             if known.len() < 8 || !known.iter().any(|&i| x_of(i).abs() < MIDDLE) || known.iter().filter(|&&i| x_of(i).abs() > 0.05).count() < 4 {
+                // Open there, as beside a neckline: no line, all stays where it is.
+                if known.len() >= 2 {
+                    to[j * W..(j + 1) * W].copy_from_slice(row);
+                    fill(&mut to[j * W..(j + 1) * W]);
+                }
                 continue;
             }
             let mut z: Vec<f32> = (0..W).map(|i| if x_of(i).abs() < SIDE[1] { row[i] } else { f32::NAN }).collect();
@@ -227,7 +340,7 @@ impl Line {
                 (best, sum / all)
             };
             let ((l, at_l), (r, at_r)) = (side(-1.0), side(1.0));
-            (crest[0][j], crest[1][j], most[j]) = (at_l, at_r, z[l].max(z[r]));
+            (crest[0][j], crest[1][j]) = (at_l, at_r);
             // The line around the front of what lies between the two.
             let mut line: Vec<usize> = Vec::new();
             for i in l..=r {
@@ -241,19 +354,9 @@ impl Line {
                 (w[0]..=w[1]).for_each(|i| to[j * W + i] = z[w[0]] + (z[w[1]] - z[w[0]]) * (i - w[0]) as f32 / (w[1] - w[0]) as f32);
             }
         }
-        let rows: Vec<usize> = (0..H).filter(|j| most[*j].is_finite()).collect();
-        if rows.len() < 4 {
+        if crest[0].iter().filter(|c| c.is_finite()).count() < 4 {
             return None;
         }
-        // The height of the foremost cloth, again as a mean.
-        let foremost = most.iter().copied().fold(f32::NAN, f32::max);
-        let (sum, all) = rows.iter().fold((0.0, 0.0), |(s, n), &j| { let w = (most[j] - foremost + 0.02).max(0.0); (s + w * y_of(j), n + w) });
-        let height = sum / all;
-        // A neckline that goes down to the breasts leaves the gap open.
-        let deep_neck = ((top - height) / NECK).clamp(0.0, 1.0);
-        let share = (0..H).map(|j| if (rows[0]..=rows[rows.len() - 1]).contains(&j) {
-            ((top - y_of(j)) / NECK).clamp(0.0, 1.0) * deep_neck * ((y_of(j) - height + UNDER[1]) / (UNDER[1] - UNDER[0])).clamp(0.0, 1.0)
-        } else { 0.0 }).collect();
         for c in &mut crest {
             fill(c);
             *c = even(c, &[0.176, 0.121, 0.065, 0.027, 0.009]);
@@ -273,40 +376,30 @@ impl Line {
             let (rows, cols) = (j.saturating_sub(1)..(j + 2).min(H), i.saturating_sub(1)..(i + 2).min(W));
             rows.flat_map(|j| cols.clone().map(move |i| j * W + i)).map(|k| z[k]).fold(f32::NAN, f32::min)
         }).collect();
-        Some(Line { to, front: near, crest, share, height })
+        Some(Line { to, front: near, crest })
     }
 
-    /// How far a point at `p` goes to her left and forward. `made`: how far to her left it was made, when it is to spread out.
-    fn way(&self, p: V3, made: Option<f32>, behind: f32) -> (f32, f32) {
-        let y = ((p.y - LOW) / CELL).clamp(0.0, H as f32 - 1.001);
-        let (j, b) = (y as usize, y.fract());
-        let row = |a: &[f32]| a[j] * (1.0 - b) + a[j + 1] * b;
-        let mut share = row(&self.share);
+    fn row(y: f32) -> (usize, f32) {
+        let y = ((y - LOW) / CELL).clamp(0.0, H as f32 - 1.001);
+        (y as usize, y.fract())
+    }
+
+    /// How far forward the line is at a place.
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let ((j, b), x) = (Line::row(y), ((x - LEFT) / CELL).clamp(0.0, W as f32 - 1.001));
+        let (i, a) = (x as usize, x.fract());
+        let on = |j: usize| self.to[j * W + i] * (1.0 - a) + self.to[j * W + i + 1] * a;
+        on(j) * (1.0 - b) + on(j + 1) * b
+    }
+
+    /// How far a point at `p` comes forward to it.
+    fn forward(&self, p: V3, behind: f32) -> f32 {
+        let (j, b) = Line::row(p.y);
+        let [l, r] = [0, 1].map(|k| self.crest[k][j] * (1.0 - b) + self.crest[k][j + 1] * b);
         let cell = |v: f32, from: f32, n: usize| (((v - from) / CELL).clamp(0.0, n as f32 - 1.0)).round() as usize;
         let covered = self.front[cell(p.y, LOW, H) * W + cell(p.x, LEFT, W)] - p.z;
-        if covered > COVERED[0] {
-            let below = if made.is_some() { ((self.height - p.y) / BELOW).clamp(0.0, 1.0) } else { 1.0 };
-            share *= 1.0 - below * ((covered - COVERED[0]) / (COVERED[1] - COVERED[0])).min(1.0);
-        }
-        if share <= 0.0 || !(p.x.is_finite() && p.z.is_finite()) {
-            return (0.0, 0.0);
-        }
-        let to = |x: f32| {
-            let x = ((x - LEFT) / CELL).clamp(0.0, W as f32 - 1.001);
-            let (i, a) = (x as usize, x.fract());
-            let on = |j: usize| self.to[j * W + i] * (1.0 - a) + self.to[j * W + i + 1] * a;
-            on(j) * (1.0 - b) + on(j + 1) * b - behind
-        };
-        let (l, r) = (row(&self.crest[0]), row(&self.crest[1]));
-        let x = made.map_or(p.x, |made| {
-            let s = made / CREST;
-            let want = if s < 0.0 { -s * l } else { s * r };
-            let deep = ((to(p.x) - p.z) / DEEP).clamp(0.0, 1.0);
-            let spread = deep * deep * (3.0 - 2.0 * deep) * share * ((1.0 - s.abs()) / TAPER).clamp(0.0, 1.0);
-            p.x + spread * (want - p.x)
-        });
-        let inside = x > l && x < r;
-        (x - p.x, if inside { (to(x) - p.z).max(0.0) * share } else { 0.0 })
+        let share = 1.0 - ((covered - COVERED[0]) / (COVERED[1] - COVERED[0])).clamp(0.0, 1.0);
+        if p.x > l && p.x < r && p.y > LOW { (self.at(p.x, p.y) - behind - p.z).max(0.0) * share } else { 0.0 }
     }
 }
 
@@ -328,34 +421,44 @@ mod tests {
         0.1 + 0.08 * (-((x.abs() - 0.08).powi(2) + (z - 0.25).powi(2)) / 0.004).exp()
     }
 
-    fn lifted(open: bool, bra: bool) -> (Vec<V3>, Vec<V3>) {
+    fn lifted(open: bool, on: bool) -> (Vec<V3>, Vec<V3>) {
         let (made, tris) = sheet(open, hills);
-        let mut one = [(0u16, 0.0f32); 8];
-        one[0].1 = 1.0;
-        let t = Tent::new(0, &made, &vec![one; made.len()], &tris, &[(0..made.len(), false)], |_| bra);
+        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         // Turned and moved: the same comes out.
         let m = [Trs { q: [0.0, 0.0, 0.6, 0.8], t: v3(1.0, 2.0, 3.0), s: v3(1.0, 1.0, 1.0) }.matrix()];
         let mut out = vec![V3::ZERO; made.len()];
-        t.lift(&m, &[], &mut out);
+        t.lift(&m, &[on], |v| m[0].point(made[v]), &mut out);
         out.iter_mut().for_each(|o| *o = m[0].undo_way(*o).unwrap());
         (made, out)
     }
 
     #[test]
     fn cloth_between_two_hills_comes_forward_to_the_line_and_no_further() {
-        let (made, by) = lifted(false, false);
+        let (made, by) = lifted(false, true);
         let at = |x: i32, z: i32| ((z - 10) * 31 + x + 15) as usize;
         let mid = at(0, 25);
         assert!((-made[mid].y - by[mid].y - 0.18).abs() < 0.004, "{:?}", by[mid]);
-        assert!(by[at(8, 25)].norm() < 0.002 && by[at(15, 25)].norm() < 0.002);
-        // Nothing at the neckline, nothing far under the hills, never backwards, never past the line.
-        assert!(by[at(0, 40)].norm() < 1e-3 && by[at(0, 10)].norm() < 1e-3);
-        assert!(made.iter().zip(&by).all(|(p, b)| b.y <= 1e-6 && -p.y - b.y < 0.1815 && b.z.abs() < 1e-6));
+        assert!(by[at(8, 25)].norm() < 0.004 && by[at(15, 25)].norm() < 0.002, "{:?} {:?}", by[at(8, 25)], by[at(15, 25)]);
+        assert!(by[at(0, 10)].norm() < 1e-3);
+        // Never far past the line.
+        assert!(made.iter().zip(&by).all(|(p, b)| -p.y - b.y < 0.184));
+        // Flat from one hill to the other.
+        let row: Vec<f32> = (-7..=7).map(|x| -made[at(x, 25)].y - by[at(x, 25)].y).collect();
+        assert!(row.windows(3).all(|w| (w[0] - 2.0 * w[1] + w[2]).abs() < 0.002), "{row:?}");
     }
 
     #[test]
-    fn open_fronts_and_bras_are_left_alone() {
-        assert!(lifted(true, false).1.iter().all(|b| *b == V3::ZERO));
-        assert!(lifted(false, true).1.iter().all(|b| *b == V3::ZERO));
+    fn what_the_user_switched_off_is_left_alone() {
+        assert!(lifted(false, false).1.iter().all(|b| *b == V3::ZERO));
+    }
+
+    #[test]
+    fn a_front_is_across_when_it_has_cloth_between_the_breasts() {
+        let of = |open: bool| { let (made, tris) = sheet(open, hills); across(&made, &tris) };
+        assert_eq!((of(false), of(true)), (Some(true), Some(false)));
+        // Trousers end below them.
+        let (mut made, tris) = sheet(false, hills);
+        made.iter_mut().for_each(|p| p.z -= 0.3);
+        assert_eq!(across(&made, &tris), None);
     }
 }

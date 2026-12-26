@@ -15,7 +15,9 @@ use crate::wear::{Part, WIDE};
 /// An outfit must stay this long before it is taken on, and
 const STILL: Duration = Duration::from_millis(1_500);
 /// this long on the figure that shows it while clothes are chosen.
-const SHOWN: Duration = Duration::from_millis(300);
+const SHOWN: Duration = Duration::from_millis(100);
+/// A figure's outfit that was not understood may not have been there as a whole yet: once more, this much later.
+const ONCE_MORE: Duration = Duration::from_millis(1_000);
 /// After a change of person, a load or a pause: hands off for this long.
 const QUIET: Duration = Duration::from_secs(8);
 /// A frame longer than this was a pause.
@@ -23,7 +25,7 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// Poses are not given more often than this. A frame without one shows as trembling.
 const BEAT: Duration = Duration::from_millis(7);
 const LOOK: Duration = Duration::from_millis(250);
-const LOOK_SHOWN: Duration = Duration::from_millis(100);
+const LOOK_SHOWN: Duration = Duration::from_millis(33);
 /// Times after an outfit was taken on at which its meshes are shown whole, not only their points. What others changed in
 /// them before the graphics card had a copy, such as the marks vi_body takes out of a jacket, else never gets there.
 const WHOLE: [Duration; 6] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(7), Duration::from_secs(12)];
@@ -131,6 +133,7 @@ pub fn run() -> ! {
     let (mut last, mut quiet, mut next_look, mut next_pose, mut report) = (now, now + QUIET, now, now, now + REPORT);
     let (mut seen, mut since): (Option<(usize, Vec<Piece>)>, Instant) = (None, now);
     let mut refused: Vec<Vec<Piece>> = Vec::new();
+    let mut tried: Option<Vec<Piece>> = None;
     // Meshes that were left with our points in them. If they are still there later, they get their own back first.
     let mut left: Vec<Mesh> = Vec::new();
     let mut again = 0;
@@ -249,6 +252,13 @@ pub fn run() -> ! {
             let said = ready.and_then(|r| { let said = r.said.join("\n  "); o.bind(r).map(|()| said) });
             match said {
                 Ok(said) => { log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
+                Err(why) if figure.is_some() && !o.running && tried.as_ref() != Some(&o.worn) => {
+                    log.say(&format!("once more in a moment\n  {why}"));
+                    (tried, since) = (Some(o.worn.clone()), now + ONCE_MORE);
+                    o.meshes.iter_mut().for_each(|m| m.give_back(renderer));
+                    outfit = None;
+                    continue;
+                }
                 Err(why) => { log.say(&format!("this outfit is left as it is\n  {why}")); o.failed = true; if !o.running { refused.push(o.worn.clone()) } }
             }
         }

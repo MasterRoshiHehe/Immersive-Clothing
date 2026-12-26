@@ -102,7 +102,11 @@ fn run(a: &[String]) -> Case {
 
 /// One moment of the running game, held still.
 fn mark(a: &[String]) -> Case {
-    let (found, sk) = dump::first(&a[0], &a[1]);
+    let (mut found, sk) = dump::first(&a[0], &a[1]);
+    // ADD="file virtual-size drawable": worn as well.
+    // DROP="17 13": without these pieces.
+    if let Ok(no) = std::env::var("DROP") { found.retain(|f| !no.split(' ').any(|n| n.parse() == Ok(f.piece))); }
+    if let Ok(more) = std::env::var("ADD") { found.extend(wear::find(&files(&more.split(' ').map(str::to_owned).collect::<Vec<_>>()))); }
     let sk = Skeleton::read(sk).unwrap();
     let mine = records(sk.data, None).unwrap();
     let (names, agree) = dump::named(&a[0], &a[1], &mine);
@@ -331,7 +335,7 @@ fn main() {
             let clean = scene::Scene::new(&worn, &rest, &Default::default()).unwrap();
             let k = worn.skin.iter_mut().find(|k| k.parts[0].at.points == mesh.0).unwrap();
             k.made.iter_mut().take(mesh.1.len()).for_each(|m| *m = *m + way(*m));
-            if let Some((near, _)) = &mut k.near { near.iter_mut().for_each(|m| *m = *m + way(*m)); }
+            if let Some(near) = &mut k.near { near.made.iter_mut().for_each(|m| *m = *m + way(*m)); }
             let off = |p: &ogc_cloth::press::Press| { let s = scene::Scene::new(&worn, &rest, p).unwrap(); let mut d: Vec<f32> = s.rig.skin_made.iter().zip(&clean.rig.skin_made).map(|(a, b)| (*a - *b).norm() * 1e3).filter(|d| *d > 0.0).collect(); d.sort_by(f32::total_cmp); let n = d.len(); format!("{n} points: half {:.2} 90% {:.2} 99% {:.2} most {:.2} mm", d[n / 2], d[n * 9 / 10], d[n * 99 / 100], d[n - 1]) };
             println!("skin as made against the skin without a press: {}; if the press is not told: {}", off(&press(1.0)), off(&Default::default()));
             return;
@@ -358,7 +362,7 @@ fn main() {
         let mid = std::env::var("MID").is_ok();
         let Some(mut best) = g.iter().filter(|f| !mid || f.word == 3 || g.len() < 3).filter_map(|f| Shape::read(&f.models)).max_by_key(|s| s.made.len()) else { continue };
         let (Some(at), layer) = (best.parts.first().map(|p| p.at.points), 0) else { continue };
-        best.suit = s.targets.iter().any(|t| t.layer == scene::SUIT && t.part.at.points == at);
+        if let Some(k) = worn.skin.iter().find(|k| k.parts.iter().any(|p| p.at.points == at)) { (best.across, best.cups, best.trunk) = (k.across, k.cups, k.trunk); }
         let is_skin = worn.skin.iter().any(|s| s.parts.iter().any(|p| p.at.points == at));
         let layer = if is_skin { layer } else if let Some(l) = s.layer_of(at).filter(|l| *l != scene::SUIT) { l + 1 } else { continue };
         let flip = best.tris.iter().map(|t| {
@@ -477,7 +481,7 @@ fn main() {
             let shapes: Vec<Vec<V3>> = seen.iter().map(|v| {
                 let mut made = v.shape.made.clone();
                 let mut from = 0;
-                if v.layer > 0 || v.shape.suit { for part in v.shape.parts.iter().take(v.shape.main) {
+                if v.layer > 0 || v.shape.moves() { for part in v.shape.parts.iter().take(v.shape.main) {
                     let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
                     for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| if stale && v < s.rig.made.len() && v >= s.rig.from[s.rig.from.len() - 2] { was[v] } else { moved[v] }).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
                     from += part.own.len();
@@ -511,14 +515,119 @@ fn main() {
             let ribs = s.names.iter().position(|n| *n == ogc_cloth::bones::joaat("SKEL_Spine3")).unwrap();
             let pose = bones(&slots, &real(when(from + frames - 1 + var("LATE", 0.0) as i32)));
             let back = pose[ribs].matrix().after(&s.rig.bones[ribs].undo).inverse().unwrap();
-            for (i, v) in seen.iter().enumerate().filter(|v| v.1.layer > 0 || v.1.shape.suit) {
+            for (i, v) in seen.iter().enumerate().filter(|v| v.1.layer > 0 || v.1.shape.moves() || std::env::var("SKIN").is_ok()) {
                 let say = |x: &[V3], up: f32| (-3..=3).map(|k| {
                     let at = k as f32 * 0.03;
                     let z = v.shape.tris.iter().flat_map(|t| { let [a, b, c] = t.map(|v| back.point(x[v as usize])); (0..=6).flat_map(move |i| (0..=6 - i).map(move |j| (a * (6 - i - j) as f32 + b * i as f32 + c * j as f32) / 6.0)) })
                         .filter(|p| (p.x - at).abs() < 0.006 && (p.z - up).abs() < 0.006).map(|p| -p.y).fold(-0.001, f32::max);
                     format!("{:4.0}", z * 1e3)
                 }).collect::<Vec<_>>().join("");
+                // TEAR=1: faces that were stretched or turned over against where the game has them, as sent then and now.
+                if std::env::var("TEAR").is_ok() && v.layer > 0 || v.shape.moves() && std::env::var("TEAR").is_ok() {
+                    let sent = (!c.sent.is_empty()).then(|| { let made: Vec<V3> = v.shape.parts.iter().take(v.shape.main).flat_map(|p| c.sent[&p.at.points].iter().copied()).collect(); let m: Vec<Aff> = bones(&v.bones, &c.poses[0]).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &made, &m) });
+                    let before = { let m: Vec<Aff> = bones(&v.bones, &c.poses[0]).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &v.shape.made, &m) };
+                    let mut at_edge: HashMap<[[i32; 3]; 2], Vec<usize>> = HashMap::new();
+                    for (n, t) in v.shape.tris.iter().enumerate() { let q = t.map(|k| { let p = v.shape.made[k as usize]; [p.x, p.y, p.z].map(|c| (c * 2e4).round() as i32) }); for k in 0..3 { let (a, b) = (q[k], q[(k + 1) % 3]); at_edge.entry([a.min(b), a.max(b)]).or_default().push(n); } }
+                    let pairs: Vec<[usize; 2]> = at_edge.into_values().filter(|f| f.len() == 2).map(|f| [f[0], f[1]]).collect();
+                    let bare = seen.iter().enumerate().filter(|s| s.1.layer == 0 && !s.1.shape.moves()).max_by_key(|s| s.1.shape.made.len()).map(|(k, s)| ogc::contact::Body::new(s.shape.made.len(), &s.shape.tris, &now[k]));
+                    for (name, x, g) in [("game", Some(&game[i]), &game[i]), ("sent", sent.as_ref(), &before), ("now", Some(&now[i]), &game[i])] {
+                        let Some(x) = x else { continue };
+                        let (mut under, mut torn, mut turned, mut worst, mut far) = (0.0, 0.0, 0.0, (0.0f32, V3::ZERO), 0.0f32);
+                        let mut low2 = std::collections::BTreeMap::<(i32, i32), f32>::new();
+                        let mut low = std::collections::BTreeMap::<(i32, i32), (f32, f32, f32)>::new();
+                        let mut map = std::collections::BTreeMap::<(i32, i32), [f32; 3]>::new();
+                        for t in &v.shape.tris {
+                            let (a, b, m) = (t.map(|v| x[v as usize]), t.map(|v| g[v as usize]), t.map(|k| v.shape.made[k as usize]));
+                            let area = |p: [V3; 3]| (p[1] - p[0]).cross(p[2] - p[0]);
+                            let own = area(a).norm() * 0.5e4;
+                            let s = (0..3).map(|k| { let l = |p: &[V3; 3]| (p[k] - p[(k + 1) % 3]).norm(); (l(&a) + 0.002) / (l(&b).max(l(&m)) + 0.002) }).fold(0.0, f32::max);
+                            let c = (m[0] + m[1] + m[2]) / 3.0;
+                            let up = skin.height(c, 0.15).unwrap_or(0.0) * 1e3;
+                            // Outside as made, under the skin of the chest now.
+                            if up > 0.0 && c.z > 0.0 && c.z < 0.5 && c.x.abs() < 0.2 && c.y < -0.03 && bare.as_ref().and_then(|b| b.height((a[0] + a[1] + a[2]) / 3.0, 0.08)).is_some_and(|h| h < -0.001) { under += own; let deep = -bare.as_ref().unwrap().height((a[0] + a[1] + a[2]) / 3.0, 0.08).unwrap() * 1e3; let e = low.entry(((c.z * 20.0).floor() as i32 * 5, if c.y > 0.0 { 9 } else { (c.x.abs() * 25.0).floor() as i32 * 4 })).or_default(); *e = (e.0 + own, e.1.max(deep), e.2 + own * deep); }
+                            if s > 2.0 { torn += own; let e = map.entry(((c.z * 20.0).floor() as i32 * 5, if c.y > 0.0 { 9 } else { (c.x.abs() * 25.0).floor() as i32 * 4 })).or_default(); e[if up < -4.0 { 0 } else if up < 2.0 { 1 } else { 2 }] += own; }
+                            if s > 2.0 && std::env::var("WORST").is_ok() { println!("WORST {name} {}", (0..3).map(|k| { let d = a[k] - b[k]; format!("[{:.0} {:.0} {:.0}] went {:.0} {:.0} {:.0}", m[k].x * 1e3, m[k].y * 1e3, m[k].z * 1e3, d.x * 1e3, d.y * 1e3, d.z * 1e3) }).collect::<Vec<_>>().join("  ")); }
+                            if s > worst.0 { worst = (s, m[0]) }
+                            (0..3).for_each(|k| far = far.max((a[k] - b[k]).norm()));
+                        }
+                        if name == "now" { low.iter().filter(|e| e.1.0 > 5.0).for_each(|(k, e)| println!("LOW up {} side {}: {:.0} cm2, mean {:.1} most {:.1} mm deep", k.0, k.1, e.0, e.2 / e.0, e.1)); }
+                        // Folded over: two faces side by side that look away from each other now and did not in the game.
+                        let n = |p: &[V3], t: usize| { let [a, b, c] = v.shape.tris[t].map(|k| p[k as usize]); (b - a).cross(c - a) };
+                        for [a, b] in &pairs { let d = |p: &[V3]| n(p, *a).normalized().dot(n(p, *b).normalized()); if d(x) < -0.3 && d(g) > 0.2 && d(&v.shape.made) > 0.2 { let c = v.shape.made[v.shape.tris[*a][0] as usize]; if name == "now" { *low2.entry(((c.z * 20.0).floor() as i32 * 5, if c.y > 0.0 { 9 } else { (c.x.abs() * 25.0).floor() as i32 * 4 })).or_insert(0.0) += n(x, *a).norm().min(n(x, *b).norm()) * 0.5e4; } turned += n(x, *a).norm().min(n(x, *b).norm()) * 0.5e4 } }
+                        low2.iter().filter(|e| *e.1 > 2.0).for_each(|(k, e)| println!("FOLD up {} side {}: {e:.0} cm2", k.0, k.1));
+                        if std::env::var("TEAR").is_ok_and(|t| t == "2") { map.iter().for_each(|(k, e)| println!("   up {} side {}: under the skin as made {:.0}, at it {:.0}, over it {:.0}", k.0, k.1, e[0], e[1], e[2])); }
+                        println!("TEAR {name} layer {} ({} points): stretched to over twice {torn:.1} cm2, folded over {turned:.1} cm2, in the skin {under:.1} cm2, most {:.1} times at {:.0} {:.0} {:.0}, farthest move {:.0} mm", v.layer, v.shape.made.len(), worst.0, worst.1.x * 1e3, worst.1.y * 1e3, worst.1.z * 1e3, far * 1e3);
+                    }
+                }
+                // FINE=1: the foremost cloth at every cm, before and after; two numbers off by much side by side are an edge or a hole.
+                if std::env::var("FINE").is_ok() {
+                    let map = |x: &[V3]| {
+                        let mut z = vec![-1.0f32; 33 * 33];
+                        for t in &v.shape.tris {
+                            let [a, b, c] = t.map(|v| back.point(x[v as usize]));
+                            for i in 0..=8 { for j in 0..=8 - i {
+                                let p = (a * (8 - i - j) as f32 + b * i as f32 + c * j as f32) / 8.0;
+                                let (k, r) = ((p.x * 100.0).round() + 16.0, (p.z * 100.0).round() - 8.0);
+                                if (0.0..33.0).contains(&k) && (0.0..33.0).contains(&r) { let e = &mut z[r as usize * 33 + k as usize]; *e = e.max(-p.y * 1e3); }
+                            } }
+                        }
+                        z
+                    };
+                    for (name, x) in [("game", &game[i]), ("now", &now[i])] {
+                        println!("FINE {name} layer {} ({} points)", v.layer, v.shape.made.len());
+                        for (r, row) in map(x).chunks(33).enumerate().rev() { println!("{:3} {}", r + 8, row[4..29].iter().map(|z| if *z < 0.0 { "   .".into() } else { format!("{z:4.0}") }).collect::<String>()); }
+                    }
+                }
                 println!("DIP layer {}: {} points", v.layer, v.shape.made.len());
+                // Of a tight top: how much of its front is in the skin of the trunk, and how long its edges got at most.
+                if v.shape.cups {
+                    let (k, trunk) = seen.iter().enumerate().find(|s| s.1.shape.trunk).unwrap();
+                    let as_made = ogc::contact::Body::new(trunk.shape.made.len(), &trunk.shape.tris, &trunk.shape.made);
+                    let outer = |t: &[u32; 3]| { let [a, b, c] = t.map(|p| v.shape.made[p as usize]); as_made.nearest((a + b + c) / 3.0, 0.1).is_some_and(|(q, n, _)| ((a + b + c) / 3.0 - q).dot(n) > 0.0 && (b - a).cross(c - a).normalized().dot(n) > 0.3) };
+                    let on: Vec<&[u32; 3]> = v.shape.tris.iter().filter(|t| outer(t) && t.iter().all(|p| { let p = v.shape.made[*p as usize]; p.y < -0.03 && p.x.abs() < 0.17 && p.z > 0.1 })).collect();
+                    let say = |x: &[Vec<V3>]| {
+                        let skin = ogc::contact::Body::new(trunk.shape.made.len(), &trunk.shape.tris, &x[k]);
+                        let (mut all, mut under, mut deep) = (0.0f32, 0.0f32, 0.0f32);
+                        let mut long: Vec<f32> = Vec::new();
+                        for t in &on {
+                            let [a, b, c] = t.map(|p| x[i][p as usize]);
+                            let area = (b - a).cross(c - a).norm() * 0.5;
+                            all += area;
+                            if let Some((q, n, _)) = skin.nearest((a + b + c) / 3.0, 0.1) { let h = ((a + b + c) / 3.0 - q).dot(n); if h < -0.0005 { under += area; deep = deep.min(h); if std::env::var("WHERE").is_ok() { let m = t.map(|p| v.shape.made[p as usize]); let m = (m[0] + m[1] + m[2]) * (1e3 / 3.0); print!(" [{:.0} {:.0}: {:.1}cm2 {:.0}mm out {:.1}]", m.x, m.z, area * 1e4, h * 1e3, n.z); } } }
+                            let [p, q, r] = t.map(|p| v.shape.made[p as usize]);
+                            long.extend([((b - a), (q - p)), ((c - b), (r - q)), ((a - c), (p - r))].iter().map(|(n, m)| n.norm() / m.norm().max(1e-3)));
+                        }
+                        long.sort_by(f32::total_cmp);
+                        format!("{:3.0} of {:4.0} cm2 in the skin, deepest {:3.0} mm, edges 99% x{:.1} most x{:.1}", under * 1e4, all * 1e4, deep * 1e3, long[long.len() * 99 / 100], long[long.len() - 1])
+                    };
+                    if std::env::var("MADE").is_ok() {
+                        let skin = ogc::contact::Body::new(trunk.shape.made.len(), &trunk.shape.tris, &trunk.shape.made);
+                        let mut n = std::collections::BTreeMap::<i32, (usize, f32)>::new();
+                        for t in &on {
+                            let [a, b, c] = t.map(|p| v.shape.made[p as usize]);
+                            let Some((q, out, _)) = skin.nearest((a + b + c) / 3.0, 0.1) else { continue };
+                            let e = n.entry((((a + b + c) / 3.0 - q).dot(out) * 250.0).floor() as i32 * 4).or_default();
+                            *e = (e.0 + 1, e.1 + (b - a).cross(c - a).normalized().dot(out));
+                        }
+                        println!("made: {}", n.iter().map(|(h, n)| format!("{h}mm:{}({:.1})", n.0, n.1 / n.0 as f32)).collect::<Vec<_>>().join(" "));
+                    }
+                    // By height as made: points, how many the game moves by itself, how many are in the skin before and after.
+                    if std::env::var("ROWS").is_ok() {
+                        let loose: Vec<bool> = v.shape.parts.iter().take(v.shape.main).flat_map(|p| p.loose.iter().copied()).collect();
+                        let skin = |x: &[Vec<V3>]| ogc::contact::Body::new(trunk.shape.made.len(), &trunk.shape.tris, &x[k]);
+                        let (was, is) = (skin(&film.last().unwrap().1), skin(&film.last().unwrap().0));
+                        let mut rows = std::collections::BTreeMap::<i32, [usize; 7]>::new();
+                        for (p, m) in v.shape.made.iter().enumerate() {
+                            let r = rows.entry((m.z * 25.0).floor() as i32 * 4).or_default();
+                            let made = as_made.height(*m, 0.1).unwrap_or(1.0);
+                            r[0] += 1; r[1] += usize::from(loose[p]); r[2] += usize::from(m.y < 0.0);
+                            if made > 0.0 { r[3] += 1; r[4] += usize::from(was.height(film.last().unwrap().1[i][p], 0.1).is_some_and(|h| h < 0.0)); r[5] += usize::from(is.height(film.last().unwrap().0[i][p], 0.1).is_some_and(|h| h < 0.0)); r[6] += usize::from(made > 0.018); }
+                        }
+                        if std::env::var("LIST").is_ok() { for (p, m) in v.shape.made.iter().enumerate() { let h = is.height(film.last().unwrap().0[i][p], 0.1).unwrap_or(1.0); let made = as_made.height(*m, 0.1).unwrap_or(1.0); if made > 0.0 && h < 0.0 { println!("LOW {:.0} {:.0} {:.0} made {:.1} now {:.1} before {:.1}{}", m.x * 1e3, m.y * 1e3, m.z * 1e3, made * 1e3, h * 1e3, was.height(film.last().unwrap().1[i][p], 0.1).unwrap_or(1.0) * 1e3, if loose[p] { " loose" } else { "" }); } } }
+                        for (h, r) in rows { println!("ROW {h} cm up: {} points, {} loose, {} in front, {} made over the skin ({} further than 18 mm), in it before {}, now {}", r[0], r[1], r[2], r[3], r[6], r[4], r[5]); }
+                    }
+                    println!("CUPS game {}  ->  now {}", say(&film.last().unwrap().1), say(&film.last().unwrap().0));
+                }
                 if !c.sent.is_empty() {
                     let made: Vec<V3> = v.shape.parts.iter().take(v.shape.main).flat_map(|p| c.sent[&p.at.points].iter().copied()).collect();
                     let m: Vec<Aff> = bones(&v.bones, &c.poses[0]).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
