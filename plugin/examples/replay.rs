@@ -373,6 +373,8 @@ fn main() {
             return;
         }
     }
+    let sizes = ogc_cloth::size::all(&worn);
+    let worn = ogc_cloth::size::sized(&worn, &sizes);
     let mut s = match scene::Scene::new(&worn, &rest, &Default::default()) { Ok(s) => s, Err(e) => { println!("NOTHING to do: {e}"); return } };
     s.said.iter().for_each(|s| println!("{s}"));
     println!("read {:.0} ms, set up {:.0} ms", read.as_secs_f32() * 1e3, (t.elapsed() - read).as_secs_f32() * 1e3);
@@ -618,6 +620,16 @@ fn main() {
                 for (name, all) in [("game", &game), ("now", &now)] {
                     let x: Vec<V3> = all[i].iter().map(|p| back.point(*p)).collect();
                     let across = 12i32;
+                    // COVER: seen from the front, how much of her breasts is behind cloth, and where the cloth ends above and below their middles.
+                    let (mut area, mut ends) = (0, [Vec::new(), Vec::new()]);
+                    for c in (-36i32..=36).filter(|c| c.abs() > 5) {
+                        let hits: Vec<i32> = (24..76).filter(|r| { let at = v3(c as f32 * 0.005 + 0.0013, -0.6, *r as f32 * 0.005 + 0.0021);
+                            v.shape.tris.iter().any(|t| { let [p, q, r] = t.map(|k| x[k as usize]); hit(at, v3(0.0, 1.0, 0.0), p, q, r).is_some_and(|d| d < 0.62) }) }).collect();
+                        area += hits.len();
+                        if (14..24).contains(&c.abs()) && !hits.is_empty() { ends[0].push(*hits.last().unwrap() as f32 * 5.0); ends[1].push(hits[0] as f32 * 5.0); }
+                    }
+                    let mean = |v: &Vec<f32>| v.iter().sum::<f32>() / v.len().max(1) as f32;
+                    println!("COVER {name}: {:.0} cm2, over the middles from {:.0} to {:.0} mm up", area as f32 * 0.25, mean(&ends[1]), mean(&ends[0]));
                     let (mut steps, mut deep) = (0, 0.0f32);
                     for row in (18..36).rev() {
                         let z = row as f32 * 0.01 + 0.005;
@@ -731,6 +743,29 @@ fn main() {
                         // Folded over: two faces side by side that look away from each other now and did not in the game.
                         let n = |p: &[V3], t: usize| { let [a, b, c] = v.shape.tris[t].map(|k| p[k as usize]); (b - a).cross(c - a) };
                         for [a, b] in &pairs { let d = |p: &[V3]| n(p, *a).normalized().dot(n(p, *b).normalized()); if d(x) < -0.3 && d(g) > 0.2 && d(&v.shape.made) > 0.2 { let c = v.shape.made[v.shape.tris[*a][0] as usize]; if name == "now" { *low2.entry(((c.z * 20.0).floor() as i32 * 5, if c.y > 0.0 { 9 } else { (c.x.abs() * 25.0).floor() as i32 * 4 })).or_insert(0.0) += n(x, *a).norm().min(n(x, *b).norm()) * 0.5e4; } turned += n(x, *a).norm().min(n(x, *b).norm()) * 0.5e4 } }
+                        // CREASE=1: sharp lines on the front that are not in it as made: how long, by place as made. Between, below, on the breasts.
+                        if std::env::var("CREASE").is_ok() && v.level != 0 {
+                            let (mut sum, mut where_) = ([0.0f32; 3], std::collections::BTreeMap::<(i32, i32), f32>::new());
+                            for [a, b] in &pairs {
+                                let turn = |p: &[V3]| n(p, *a).normalized().dot(n(p, *b).normalized()).clamp(-1.0, 1.0).acos().to_degrees();
+                                let (ta, tb) = (v.shape.tris[*a], v.shape.tris[*b]);
+                                let key = |k: u32| { let p = v.shape.made[k as usize]; [p.x, p.y, p.z].map(|c| (c * 2e4).round() as i32) };
+                                let both: Vec<u32> = ta.iter().copied().filter(|k| tb.iter().any(|o| key(*o) == key(*k))).collect();
+                                if both.len() < 2 || ta.iter().chain(&tb).any(|k| skin.height(v.shape.made[*k as usize], 0.06).is_none_or(|h| h < -0.012)) { continue }
+                                let (m, l) = ((v.shape.made[both[0] as usize] + v.shape.made[both[1] as usize]) / 2.0, (x[both[0] as usize] - x[both[1] as usize]).norm() * 100.0);
+                                if m.y > -0.05 || m.x.abs() > 0.16 || !(0.05..0.36).contains(&m.z) || n(&v.shape.made, *a).dot(skin.nearest(m, 0.1).map_or(V3::ZERO, |n| n.1)) < 0.0 { continue }
+                                let (is, was) = (turn(x), turn(&v.shape.made));
+                                if was > 25.0 { continue }
+                                for (k, d) in [30.0, 45.0, 60.0].into_iter().enumerate() { if is > d { sum[k] += l } }
+                                if is > 45.0 && v.level == 6 && name == "now" && std::env::var("CREASE").is_ok_and(|c| c == "2") && m.x.abs() < 0.04 && m.z > 0.2 && m.z < 0.26 {
+                                    let f = |k: u32| { let (m, p, g) = (v.shape.made[k as usize] * 1e3, x[k as usize] * 1e3, g[k as usize] * 1e3); format!("[{:.0} {:.0} {:.0}] game {:.0} {:.0} {:.0} now {:.0} {:.0} {:.0}", m.x, m.y, m.z, g.x, g.y, g.z, p.x, p.y, p.z) };
+                                    println!("LINE {is:.0} (made {was:.0}, game {:.0}) {} | {} || {} | {}", turn(g), f(both[0]), f(both[1]), f(*ta.iter().find(|k| !both.contains(k)).unwrap_or(&0)), f(*tb.iter().find(|k| !both.iter().any(|b| key(*b) == key(**k))).unwrap_or(&0)));
+                                }
+                                if is > 45.0 { *where_.entry(((m.z * 50.0).floor() as i32 * 2, (m.x * 50.0).floor() as i32 * 2)).or_default() += l }
+                            }
+                            println!("CREASE L{} {name}: {:.0} cm over 30, {:.0} over 45, {:.0} over 60 degrees", v.level, sum[0], sum[1], sum[2]);
+                            if name == "now" { let mut w: Vec<_> = where_.into_iter().collect(); w.sort_by(|a, b| b.1.total_cmp(&a.1)); println!("  CREASEAT L{} {}", v.level, w.iter().take(12).map(|(k, l)| format!("up {} side {}: {l:.0}", k.0, k.1)).collect::<Vec<_>>().join("; ")); }
+                        }
                         low2.iter().filter(|e| *e.1 > 2.0).for_each(|(k, e)| println!("FOLD up {} side {}: {e:.0} cm2", k.0, k.1));
                         if std::env::var("TEAR").is_ok_and(|t| t == "2") { map.iter().for_each(|(k, e)| println!("   up {} side {}: under the skin as made {:.0}, at it {:.0}, over it {:.0}", k.0, k.1, e[0], e[1], e[2])); }
                         println!("TEAR L{} {name} layer {} ({} points): stretched to over twice {torn:.1} cm2, folded over {turned:.1} cm2, in the skin {under:.1} cm2, of the outside {shown:.1}, most {:.1} times at {:.0} {:.0} {:.0}, farthest move {:.0} mm", v.level, v.layer, v.shape.made.len(), worst.0, worst.1.x * 1e3, worst.1.y * 1e3, worst.1.z * 1e3, far * 1e3);

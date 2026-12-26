@@ -10,7 +10,7 @@ use ogc::solver::{Params, Sim, Stats};
 use rayon::prelude::*;
 
 use crate::firm::Firm;
-use crate::ride::{Fine, Held, Rig, Sheets};
+use crate::ride::{Own, looks_of, Fine, Held, Rig, Sheets};
 use crate::bones::{Aff, Rest, Trs, joaat};
 use crate::garment::BOX_WORDS;
 use crate::cups::Cups;
@@ -169,7 +169,7 @@ pub struct Scene {
     sheets: Sheets,
     body: Body,
     sim: Sim,
-    pub targets: Arc<Vec<Target>>,
+    pub targets: Vec<Target>,
     pose: Option<Vec<Trs>>,
     /// The skin of the last update, as made and pressed.
     skin: Vec<V3>,
@@ -297,7 +297,9 @@ fn follow(s: &Shape, names: &[u32], w: &Welded, laid: &[V3], from: u32, layer: u
             Some(out)
         }).collect::<Option<Hang>>().unwrap_or_default()
     };
-    let own = Body::new(w.first.len(), &w.tris, laid);
+    // What only follows does so from where the game has it.
+    let was: Option<Vec<V3>> = s.own.as_ref().map(|o| w.first.iter().map(|&i| o.0[i]).collect());
+    let own = Body::new(w.first.len(), &w.tris, was.as_deref().unwrap_or(laid));
     s.parts.iter().zip(&s.places).enumerate().map(|(k, (part, places))| {
         let of: Vec<_> = if k < s.main {
             at += places.len();
@@ -310,10 +312,10 @@ fn follow(s: &Shape, names: &[u32], w: &Welded, laid: &[V3], from: u32, layer: u
         };
         let of = of.into_iter().zip(&part.loose).map(|(v, loose)| if *loose { STAYS } else { v }).collect();
         let hang = if k < s.main {
-            known(&s.hang[at - places.len()..at], &s.names)
+            known(&s.own.as_ref().map_or(&s.hang, |o| &o.1)[at - places.len()..at], &s.names)
         } else if let Some(near) = s.near.as_ref().filter(|n| n.parts.contains(&k)) {
             close += places.len();
-            known(&near.hang[close - places.len()..close], &near.names)
+            known(&near.own.as_ref().map_or(&near.hang, |o| &o.1)[close - places.len()..close], &near.names)
         } else {
             Hang::new()
         };
@@ -323,6 +325,13 @@ fn follow(s: &Shape, names: &[u32], w: &Welded, laid: &[V3], from: u32, layer: u
             None => Vec::new(),
         };
         Target { part: part.clone(), layer, of, places: places.clone(), hang, slopes }
+    }).collect()
+}
+
+/// Of a piece in another size, what each of its points is in the game.
+fn own_of((made, hang): &crate::size::Own, to: &[V3], w: &Welded, from: usize, bone: impl Fn(u16) -> u16) -> Vec<Own> {
+    w.first.iter().enumerate().filter(|(_, i)| made[**i] != to[**i]).map(|(v, &i)| Own {
+        v: from + v, made: made[i], to: to[i], hang: hang[i].map(|h| if h.1 > 0.0 { (bone(h.0), h.1) } else { (0, 0.0) }), look: V3::ZERO,
     }).collect()
 }
 
@@ -373,7 +382,8 @@ impl Scene {
                 suits.push((from as usize, s, w, at));
             }
         }
-        let welded: Vec<Welded> = worn.cloth.iter().map(|s| weld(&s.made, &s.tris)).collect();
+        let garments = &worn.cloth;
+        let welded: Vec<Welded> = garments.iter().map(|s| weld(&s.made, &s.tris)).collect();
         let laid: Vec<Vec<V3>> = worn.cloth.iter().zip(&welded).map(|(s, w)| lay(s, w)).collect();
         // A hand that hangs beside the hip or rests on it does not lift the dress there: of the arms only what is in a sleeve
         // moves cloth.
@@ -466,7 +476,7 @@ impl Scene {
         }
         // The near mesh may hang on bones the one worked with does without.
         for s in worn.cloth.iter().chain(&worn.skin).filter(|s| s.across.is_some() || s.cups) {
-            for (b, _) in s.near.iter().flat_map(|n| n.hang.iter().flatten().filter(|h| h.1 > 0.0).map(|h| (n.names[h.0 as usize], h.1))) {
+            for (b, _) in s.near.iter().flat_map(|n| n.own.as_ref().map_or(&n.hang, |o| &o.1).iter().flatten().filter(|h| h.1 > 0.0).map(|h| (n.names[h.0 as usize], h.1))) {
                 if !names.contains(&b) && rest.whole(b).is_some() { names.push(b) }
             }
         }
@@ -509,8 +519,11 @@ impl Scene {
                     t.of.iter_mut().filter(|v| v.1 != STAYS.1).for_each(|v| v.0 = v.0.map(|v| v + total as u32));
                 }
                 total += made.len();
-                let keep = (known && s.cups).then(|| Cups::new(&[skin_made.as_slice(), &made].concat(), &sleeved(&trunk, &[(&made, &own.tris)]), &own.tris.iter().map(|t| t.map(|v| v + skin_made.len() as u32)).collect::<Vec<_>>())).flatten();
-                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep));
+                // Looser cloth is only kept off the skin where its sharp lines are taken out.
+                let guard = known.then(|| Cups::new(&[skin_made.as_slice(), &made].concat(), &sleeved(&trunk, &[(&made, &own.tris)]), &own.tris.iter().map(|t| t.map(|v| v + skin_made.len() as u32)).collect::<Vec<_>>())).flatten();
+                let (keep, guard) = if s.cups { (guard, None) } else { (None, guard) };
+                let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, &near.made, &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
+                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_own(from_own, &own.tris));
             }
             targets.extend(all);
         };
@@ -538,9 +551,20 @@ impl Scene {
         let tent = chest_at.map(|c| Tent::new(c, &all_made, &all_tris, &of));
         let mut worn = vec![false; bones.len()];
         hang.iter().flatten().filter(|h| h.1 > 0.0).for_each(|h| worn[h.0 as usize] = true);
+        let mut own = Vec::new();
+        for (l, &g) in order.iter().enumerate() {
+            let s = &garments[g];
+            let mine = renumber(&mut names, s);
+            if let Some(o) = &s.own { own.extend(own_of(o, &s.made, &welded[g], from[l], |b| mine[b as usize])) }
+        }
+        for (at, s, w, _) in &suits {
+            let mine = renumber(&mut names, s);
+            if let Some(o) = &s.own { own.extend(own_of(o, &s.made, w, n + at, |b| mine[b as usize])) }
+        }
+        looks_of(&mut own, &all_made, &all_tris);
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, tent, cups, edges, pieces, fine, firm, faces: shade::Faces::new(&all_made, &all_tris) }), body: made_body, sim, targets: Arc::new(targets),
+            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, tent, cups, edges, pieces, fine, firm, own, faces: shade::Faces::new(&all_made, &all_tris) }), body: made_body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }

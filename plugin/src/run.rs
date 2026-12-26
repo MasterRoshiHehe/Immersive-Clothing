@@ -415,10 +415,11 @@ impl Outfit {
             None if l.rides == 0 => String::new(),
             None => "; skin is pressed, but none of this outfit".into(),
         };
+        let sized = if l.sized.0 == 0 { String::new() } else { format!("; {} times in another size, {:.0} ms at most, now {:.2?}", l.sized.0, l.sized.1, l.sized.2) };
         log.say(&format!(
             "{} updates of {:.1} ms on average, {:.1} at most, taken along to {} poses in {:.2} ms each; {} contacts, {} points on a wrong side, {} at the edge of a box; \
              sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it); \
-             the chest trembles by {:.1} mm as the ribcage has it, {:.1} by all bones, {:.1} as sent in half of the frames, {:.1}, {:.1}, {:.1} in the worst tenth{pressed}",
+             the chest trembles by {:.1} mm as the ribcage has it, {:.1} by all bones, {:.1} as sent in half of the frames, {:.1}, {:.1}, {:.1} in the worst tenth{pressed}{sized}",
             l.updates, l.sum_ms / l.updates.max(1) as f32, l.most_ms, l.rides, l.ride_ms / l.rides.max(1) as f32, l.contacts, l.tangled, l.cut, c.sends, c.points, c.sum / f64::from(c.sends.max(1)), c.most, c.longest.0, c.longest.1, c.longest.2 * 100.0,
             half[0], half[1], half[2], worst[0], worst[1], worst[2],
         ));
@@ -431,6 +432,10 @@ impl Outfit {
         }
         if self.failed {
             return self.meshes.is_empty();
+        }
+        if self.engine.anew() {
+            log.say("another size was set for cloth the game moves by itself, starting over");
+            return false;
         }
         self.turn += 1;
         let m = &self.meshes[self.turn % self.meshes.len()];

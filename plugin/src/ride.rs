@@ -17,6 +17,7 @@ use crate::firm::Firm;
 use crate::press::Press;
 use crate::shade;
 use crate::scene::{Bone, Hang, bend, place};
+use crate::iron::Iron;
 use crate::tent::Tent;
 
 /// Two places of two layers further apart than this do not know of each other.
@@ -47,6 +48,18 @@ const CLOSE: f32 = 0.03;
 /// the next. The edges have one turn in so many.
 const FAST: f32 = 0.025;
 const EDGES: usize = 4;
+/// What went this far down with an edge is of it.
+const PULLED: f32 = 0.001;
+/// A point drawn further than this is looked at once more.
+const DRAWN: f32 = 0.0005;
+/// Sharp lines are looked for in every so-manieth pose.
+const IRONED: usize = 3;
+/// With more than this share of the lines left ironing is not begun, and with more than that it ends.
+const WORTH: [f32; 2] = [1.05, 1.15];
+/// So far a sharp line on looser cloth may be let down.
+const DOWN: f32 = 0.001;
+/// A point of a piece in another size is no further than this from where it was made.
+const HOME: f32 = 0.3;
 /// So many cm2 torn or folded over are too much.
 const SPOILT: f32 = 60.0;
 /// So many times in a row, `ASK` apart, until it counts.
@@ -91,6 +104,29 @@ pub struct Rig {
     pub firm: Vec<Firm>,
     /// All faces of the clothes and of the suits.
     pub faces: shade::Faces,
+    /// The points of pieces in another size.
+    pub own: Vec<Own>,
+}
+
+/// A point of a piece in another size: where the game has it as made and on which bones, which way it looks there, and where it
+/// is as made in this size.
+pub struct Own {
+    pub v: usize,
+    pub made: V3,
+    pub hang: [(u16, f32); 8],
+    pub to: V3,
+    pub look: V3,
+}
+
+/// `made`: all points as made in this size.
+pub fn looks_of(own: &mut [Own], made: &[V3], tris: &[[u32; 3]]) {
+    if own.is_empty() {
+        return;
+    }
+    let mut was = made.to_vec();
+    own.iter().for_each(|o| was[o.v] = o.made);
+    let faces = shade::Faces::new(&was, tris);
+    own.iter_mut().for_each(|o| o.look = faces.made[o.v]);
 }
 
 /// The near mesh of such a garment. The one worked with is too coarse to tell it where to go between the breasts: what is
@@ -104,12 +140,22 @@ pub struct Fine {
     tent: Option<Tent>,
     /// Of a tight one: keeps it over the skin, whose points come before its own there.
     cups: Option<Cups>,
+    /// The same of any other, which it does not keep over the skin by itself.
+    guard: Option<Cups>,
+    iron: Iron,
     faces: shade::Faces,
+    own: Vec<Own>,
 }
 
 impl Fine {
-    pub fn new(made: Vec<V3>, tris: &[[u32; 3]], skin: &Body, stays: Vec<bool>, hang: Hang, of: Vec<([u32; 3], [f32; 3])>, tent: Option<Tent>, cups: Option<Cups>) -> Fine {
-        Fine { firm: Firm::new(&made, tris, skin, stays), faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups }
+    pub fn new(made: Vec<V3>, tris: &[[u32; 3]], skin: &Body, stays: Vec<bool>, hang: Hang, of: Vec<([u32; 3], [f32; 3])>, tent: Option<Tent>, cups: Option<Cups>, guard: Option<Cups>) -> Fine {
+        Fine { iron: Iron::new(&made, tris, Some(skin)), firm: Firm::new(&made, tris, skin, stays), faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups, guard, own: Vec::new() }
+    }
+
+    pub fn with_own(mut self, mut own: Vec<Own>, tris: &[[u32; 3]]) -> Fine {
+        looks_of(&mut own, &self.made, tris);
+        self.own = own;
+        self
     }
 }
 
@@ -236,7 +282,7 @@ pub struct Rider {
     /// What of that is because an open edge goes down to the skin.
     pull: Vec<V3>,
     /// How far each point comes forward for each near mesh with points of its own, and where that is on the way to.
-    fine: Vec<[Vec<V3>; 2]>,
+    fine: Vec<[Vec<V3>; 6]>,
     /// How far cloth draws its points along where it would tear, of the coarse meshes and of each near one.
     drawn: (Drawn, Vec<Drawn>),
     frame: usize,
@@ -331,10 +377,24 @@ impl Turn {
     }
 }
 
-/// How far the faces around each point are turned against where the bones alone (`a`) would have them look.
-fn turn_all<'a>(game: &[V3], a: impl Iterator<Item = &'a Aff> + Clone, by: &[V3], faces: &shade::Faces) -> Vec<V3> {
+/// How far the faces around each point are turned against where the bones alone (`a`) would have them look. `own`: points in
+/// another size, for which the game's own bones count, and what those say.
+fn turn_all<'a>(game: &[V3], a: impl Iterator<Item = &'a Aff> + Clone, by: &[V3], faces: &shade::Faces, own: (&[Own], &[Aff])) -> Vec<V3> {
     let x: Vec<V3> = game.iter().zip(a.clone()).zip(by).map(|((o, a), by)| if *by == V3::ZERO { *o } else { *o + a.way(*by) }).collect();
-    a.zip(&faces.made).zip(faces.ways(&x)).map(|((a, was), is)| if *was == V3::ZERO || is == V3::ZERO { V3::ZERO } else { shade::between(shade::across(a, *was), is) }).collect()
+    let ways = faces.ways(&x);
+    let turn = |a: &Aff, was: V3, is: V3| if was == V3::ZERO || is == V3::ZERO { V3::ZERO } else { shade::between(shade::across(a, was), is) };
+    let mut out: Vec<V3> = a.zip(&faces.made).zip(&ways).map(|((a, was), is)| turn(a, *was, *is)).collect();
+    own.0.iter().zip(own.1).for_each(|(o, a)| out[o.v] = turn(a, o.look, ways[o.v]));
+    out
+}
+
+/// The ways of points in another size, from the size's own to those from where the game has them.
+fn home<'a>(m: &[Aff], own: &[Own], a: impl Fn(usize) -> &'a Aff, out: &mut [V3]) {
+    let b = bend(m, &own.iter().map(|o| o.hang).collect::<Hang>());
+    own.iter().zip(&b).for_each(|(o, b)| {
+        let x = a(o.v).point(o.to + out[o.v]);
+        out[o.v] = b.undo_way(x - b.point(o.made)).filter(|d| d.is_finite() && d.norm() < HOME).unwrap_or(o.to - o.made);
+    });
 }
 
 fn go_over(from: &mut Vec<V3>, to: &[V3], share: f32) {
@@ -379,6 +439,7 @@ impl Rider {
         let look = std::mem::take(&mut self.look);
         rig.spare(&stand, look, dt, &mut self.good, &mut out);
         let turns = rig.turns(&stand, &out);
+        rig.home(&stand, &mut out);
         self.turned = (stand.m, turns);
         out
     }
@@ -401,12 +462,13 @@ impl Trembling {
     pub fn look(&mut self, rig: &Rig, moved: &[V3], pose: &[Trs]) -> Option<[f32; 3]> {
         let points: Vec<usize> = (0..rig.made.len()).filter(|&v| { let p = rig.made[v]; p.y < -0.06 && p.x.abs() < 0.2 && (0.12..0.36).contains(&p.z) }).step_by(WATCHED).collect();
         let m = rig.mats(pose);
-        let hang = bend(&m, &points.iter().map(|&v| rig.hang[v]).collect::<Hang>());
+        let own = |v: usize| rig.own.binary_search_by_key(&v, |o| o.v).ok().map_or((rig.made[v], rig.hang[v]), |i| (rig.own[i].made, rig.own[i].hang));
+        let hang = bend(&m, &points.iter().map(|&v| own(v).1).collect::<Hang>());
         let all = |f: &dyn Fn(usize, &Aff) -> V3| points.iter().zip(&hang).map(|(&v, a)| f(v, a)).collect();
         self.seen.push_front([
-            all(&|v, a| rig.chest.map_or(a, |c| &m[c]).point(rig.made[v])),
-            all(&|v, a| a.point(rig.made[v])),
-            all(&|v, a| a.point(rig.made[v] + moved[v])),
+            all(&|v, a| rig.chest.map_or(a, |c| &m[c]).point(own(v).0)),
+            all(&|v, a| a.point(own(v).0)),
+            all(&|v, a| a.point(own(v).0 + moved[v])),
         ]);
         self.seen.truncate(5);
         if self.seen.len() < 5 || points.is_empty() {
@@ -560,18 +622,31 @@ impl Rig {
     /// How the cloth around each point of the answer `by` is turned against where its bones alone would have it look.
     fn turns(&self, s: &Stand, by: &[V3]) -> Vec<V3> {
         let (coarse, mut near) = by.split_at(s.game.len());
-        let mut out = turn_all(&s.game, s.hang.iter().chain(&s.skin), coarse, &self.faces);
+        let own = |o: &[Own]| bend(&s.m, &o.iter().map(|o| o.hang).collect::<Hang>());
+        let mut out = turn_all(&s.game, s.hang.iter().chain(&s.skin), coarse, &self.faces, (&self.own, &own(&self.own)));
         for f in &self.fine {
             let (mine, rest) = near.split_at(f.made.len());
             near = rest;
             let a = bend(&s.m, &f.hang);
-            out.extend(turn_all(&place(&a, &f.made), a.iter(), mine, &f.faces));
+            out.extend(turn_all(&place(&a, &f.made), a.iter(), mine, &f.faces, (&f.own, &own(&f.own))));
         }
         out
     }
 
+    /// Makes of all ways of the answer such from where the game has each point, on its own bones.
+    fn home(&self, s: &Stand, out: &mut [V3]) {
+        let (coarse, mut near) = out.split_at_mut(s.game.len());
+        let n = self.made.len();
+        if !self.own.is_empty() { home(&s.m, &self.own, |v| if v < n { &s.hang[v] } else { &s.skin[v - n] }, coarse) }
+        for f in &self.fine {
+            let (mine, rest) = std::mem::take(&mut near).split_at_mut(f.made.len());
+            near = rest;
+            if !f.own.is_empty() { let a = bend(&s.m, &f.hang); home(&s.m, &f.own, |v| &a[v], mine) }
+        }
+    }
+
     /// Adds the points of the near meshes to `out`, the way of all others as made.
-    fn near(&self, s: &Stand, on: &[bool], (share, turn): (f32, Turn), (lift, pull): (&[V3], &[V3]), (now, dt, last, close): (bool, f32, &mut Vec<[Vec<V3>; 2]>, &mut Vec<Eased>), drawn: &mut Vec<Drawn>, out: &mut Vec<V3>) {
+    fn near(&self, s: &Stand, on: &[bool], (share, turn): (f32, Turn), (lift, pull): (&[V3], &[V3]), (now, dt, last, close): (bool, f32, &mut Vec<[Vec<V3>; 6]>, &mut Vec<Eased>), drawn: &mut Vec<Drawn>, out: &mut Vec<V3>) {
         if self.fine.is_empty() {
             return;
         }
@@ -587,16 +662,21 @@ impl Rig {
         last.resize(self.fine.len(), Default::default());
         close.resize_with(self.fine.len(), Eased::default);
         drawn.resize_with(self.fine.len(), Drawn::default);
-        for (i, (((f, [last, to]), close), drawn)) in self.fine.iter().zip(last).zip(close).zip(drawn).enumerate() {
+        for (i, (((f, [last, to, ironed, even, cleared, clear]), close), drawn)) in self.fine.iter().zip(last).zip(close).zip(drawn).enumerate() {
             let by = |all: &[V3]| f.of.iter().map(|v| at(all, *v)).collect::<Vec<V3>>();
             if f.tent.is_none() && f.cups.is_none() { let by = by(out); out.extend(by); continue }
             let a = bend(m, &f.hang);
             let own = place(&a, &f.made);
+            // Dear to have: once a frame, and only when asked for.
+            let mut skin = None;
             let mut x: Vec<V3> = by(&plain).iter().zip(&a).zip(&own).map(|((by, a), own)| *own + a.way(*by)).collect();
+            // An edge goes down to the skin before the rest is kept over it, or it would end up inside.
+            let down = if pull.is_empty() { Vec::new() } else { by(pull) };
+            x.iter_mut().zip(&down).for_each(|(x, by)| *x = *x + *by);
             if let Some(cups) = &f.cups {
                 let by = close.take(now, dt, || {
                     let mut all = [s.bare.as_slice(), &x].concat();
-                    cups.keep(&mut all);
+                    cups.keep_low(skin.get_or_insert_with(|| cups.skin(&s.bare)), &mut all, |v| down.get(v - s.bare.len()).is_some_and(|d| d.norm() > PULLED));
                     self.undo(&a, &x, &all[s.bare.len()..])
                 });
                 x.iter_mut().zip(&by).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, by), a)| *x += a.way(*by));
@@ -607,8 +687,44 @@ impl Rig {
             }
             go_over(last, to, share);
             x.iter_mut().zip(&*last).for_each(|(x, by)| *x = *x + *by);
-            if !pull.is_empty() { x.iter_mut().zip(by(pull)).for_each(|(x, by)| *x = *x + by) }
+            let from = if f.cups.is_some() { x.clone() } else { Vec::new() };
             turn.draw(i + 1, &f.firm, &own, &mut x, drawn);
+            // What was drawn together may be drawn into the skin.
+            if let Some(cups) = &f.cups {
+                if now || cleared.is_empty() {
+                    let mut out = x.clone();
+                    cups.clear_drawn(skin.get_or_insert_with(|| cups.skin(&s.bare)), s.bare.len(), &mut out, &from, &own, DRAWN);
+                    *cleared = self.undo(&a, &x, &out);
+                }
+                go_over(clear, cleared, share);
+                x.iter_mut().zip(&*clear).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, d), a)| *x = *x + a.way(*d));
+            }
+            // Sharp lines out, last of all: what comes after would make some again. Dear, and slow to change: it has its turn less
+            // often, and goes along on the bones in between.
+            if ironed.is_empty() || turn.frame == usize::MAX || now && (turn.frame / 2 + i) % IRONED == 0 {
+                let from = x.clone();
+                let mut all = from.clone();
+                // Looser cloth stays in front of where it was: another garment may be under it, and the skin next to it may be that of
+                // another fold.
+                let before = |v: usize, n: V3| Some((from[v] - n * DOWN, n));
+                match f.cups.as_ref().or(f.guard.as_ref()) {
+                    Some(cups) => {
+                        let skin = &*skin.get_or_insert_with(|| cups.skin(&s.bare));
+                        let tight = f.cups.is_some();
+                        f.iron.smooth(&own, &mut all, |v, p, n| if tight { cups.below(skin, p) } else { before(v, n) });
+                        let moved: Vec<bool> = all.iter().zip(&from).map(|(a, b)| a != b).collect();
+                        cups.clear_all(skin, s.bare.len(), &mut all, &from, &own, |v| moved[v]);
+                    }
+                    None => f.iron.smooth(&own, &mut all, |v, _, n| before(v, n)),
+                }
+                // Loose cloth has lines that were there before, and evening those out may leave more than it takes. Then it is let be.
+                let worth = f.iron.lines(&all) < f.iron.lines(&from) * if ironed.iter().any(|d| *d != V3::ZERO) { WORTH[1] } else { WORTH[0] };
+                if !worth { all.clone_from(&from) }
+                *ironed = all.iter().zip(&from).zip(&a).map(|((x, o), a)| if x == o { V3::ZERO } else { a.undo_way(*x - *o).filter(|d| d.is_finite()).unwrap_or(V3::ZERO) }).collect();
+            }
+            go_over(even, ironed, share);
+            x.iter_mut().zip(&*even).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, d), a)| *x = *x + a.way(*d));
+            f.firm.leave(&own, &mut x);
             out.extend(x.iter().zip(&own).zip(&a).map(|((x, own), a)| a.undo_way(*x - *own).filter(|d| d.is_finite() && d.norm() < FAR).unwrap_or(V3::ZERO)));
         }
     }
@@ -702,7 +818,7 @@ mod tests {
         let rig = Rig {
             bones: (0..3).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
             skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![(8, (0..36).collect())], made: made.clone(), hang: (0..72).map(|v| on(1 + (v >= 36) as u16)).collect(),
-            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None, tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(),
+            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None, tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(), own: Vec::new(),
         };
         let held = rig.held(&mut Sheets::new(&cloth, &made), vec![V3::ZERO; 72], &[at(0.0), at(0.0), at(0.0)], &skin);
         let off = |pose: [f32; 3]| {
@@ -729,7 +845,7 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: vec![Bone { undo: at(0.0).matrix(), made: at(0.0) }],
-            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None, tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(),
+            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None, tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(), own: Vec::new(),
         };
         let answer = |by: f32| Arc::new(Held { moved: vec![v3(0.0, 0.0, by); 36], holds: vec![vec![]] });
         let (one, two, mut rider) = (answer(0.0), answer(0.01), Rider::default());
@@ -752,7 +868,7 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: (0..2).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
-            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0), tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(),
+            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0), tent: None, cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), firm: Vec::new(), faces: Default::default(), own: Vec::new(),
         };
         let still = vec![V3::ZERO; 80];
         let mut t = Trembling::default();

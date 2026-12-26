@@ -11,7 +11,8 @@ use crate::garment::Piece;
 use crate::press::Press;
 use crate::ride::{Held, Rider, Rig, Trembling};
 use crate::scene::{Scene, Target, params};
-use crate::wear::{Part, find, read_worn};
+use crate::size;
+use crate::wear::{Part, TAKEN, Worn, find, read_worn};
 
 /// Meshes that are only seen from further away get new points once in so many updates of the solver.
 const FAR: u32 = 6;
@@ -26,6 +27,8 @@ const LONGEST: Duration = Duration::from_millis(60);
 const SEEN: f32 = 0.5;
 /// Longest time a frame counts for.
 const FRAME: Duration = Duration::from_millis(40);
+/// How often it is asked whether the user set another size for something worn.
+const ASK: Duration = Duration::from_millis(50);
 /// A mesh gets new points when one of them is this far off, in metres.
 const OFF: f64 = 2e-4;
 
@@ -72,6 +75,8 @@ pub struct Load {
     pub pressed: Option<(usize, f32)>,
     /// Points held at the edge of their mesh's box.
     pub cut: usize,
+    /// How often clothes were made in another size, the longest time that took in ms, and the last sizes that are not as made.
+    pub sized: (u32, f32, Vec<f32>),
 }
 
 #[derive(Default)]
@@ -85,10 +90,55 @@ struct Desk {
     new: bool,
     /// The same for the rider.
     fresh: bool,
-    /// The solver's last answer and its number.
-    held: Option<(u32, Arc<Held>)>,
+    /// The solver's last answer, its number and what it is for.
+    held: Option<(u32, Arc<Held>, Arc<Set>)>,
+    /// The outfit has to be read anew.
+    anew: bool,
     answer: Option<Answer>,
     load: Load,
+}
+
+/// The outfit in the sizes it has at the moment.
+struct Set {
+    rig: Arc<Rig>,
+    /// In the order the game's thread knows the meshes by.
+    targets: Vec<Target>,
+    /// Of each bone needed, its place among those the game's thread was asked for.
+    bones: Vec<usize>,
+    /// Pieces by their drawables, and their sizes.
+    sizes: Vec<(Vec<usize>, f32)>,
+}
+
+/// What was read from the game, to make the outfit in another size of.
+struct Read {
+    worn: Worn,
+    rest: Rest,
+    press: Arc<Press>,
+}
+
+impl Read {
+    /// `first`: the bones and the meshes the game's thread knows. `None`: those of this scene.
+    fn set(&self, sizes: &[f32], first: Option<(&[u32], &[usize])>) -> Result<(Scene, Set), String> {
+        let mut scene = Scene::new(&size::sized(&self.worn, sizes), &self.rest, &self.press)?;
+        let mut targets = std::mem::take(&mut scene.targets);
+        let mut bones: Vec<usize> = (0..scene.names.len()).collect();
+        if let Some((names, meshes)) = first {
+            bones = scene.names.iter().map(|n| names.iter().position(|m| m == n)).collect::<Option<_>>().ok_or("other bones than before")?;
+            let place = |t: &Target| meshes.iter().position(|m| *m == t.part.at.points);
+            if targets.len() != meshes.len() || targets.iter().any(|t| place(t).is_none()) {
+                return Err("other meshes than before".into());
+            }
+            targets.sort_by_key(|t| place(t));
+        }
+        let all = self.worn.skin.iter().chain(&self.worn.cloth);
+        let set = Set { rig: scene.rig.clone(), targets, bones, sizes: all.zip(sizes).map(|(s, z)| (s.drawables.clone(), *z)).collect() };
+        Ok((scene, set))
+    }
+
+    /// Whether points that would move are the game's own to move: they were not taken from it when this was read.
+    fn tied(&self, sizes: &[f32]) -> bool {
+        self.worn.skin.iter().chain(&self.worn.cloth).zip(sizes).any(|(s, z)| *z != 1.0 && s.parts.iter().zip(&s.places).any(|(p, at)| p.taken.is_none() && p.loose.iter().zip(at).any(|(l, at)| *l && at.z > TAKEN)))
+    }
 }
 
 #[derive(Default)]
@@ -113,6 +163,8 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.0.stop.store(true, Relaxed);
         self.0.bell.notify_all();
+        // Its meshes get their own points back, or are gone.
+        if let Some((_, _, set)) = &self.0.desk().held { size::show(set.sizes.iter().map(|s| (s.0.clone(), 1.0))) }
     }
 }
 
@@ -125,7 +177,7 @@ fn poses(all: &[u8], from: &[Source]) -> Option<Vec<Trs>> {
         .collect()
 }
 
-fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<(Scene, Rest), String>, Vec<String>) {
+fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<Read, String>, Vec<String>) {
     let mut said = Vec::new();
     let made = || {
         let own = records(skeleton.data, None).ok_or("the person's bones as made cannot be read")?;
@@ -142,7 +194,7 @@ fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<(Scene, Rest), String>,
         for (n, m) in &worn.bones {
             rest.0.entry(*n).or_insert(*m);
         }
-        Ok((Scene::new(&worn, &rest, &press)?, rest))
+        Ok(Read { worn, rest, press })
     };
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(made)).unwrap_or_else(|_| Err("setting up failed".into()));
     (done, said)
@@ -194,6 +246,11 @@ impl Engine {
         self.0.desk().answer.take()
     }
 
+    /// Whether the outfit has to be read anew.
+    pub fn anew(&self) -> bool {
+        self.0.desk().anew
+    }
+
     pub fn load(&self) -> Load {
         std::mem::take(&mut self.0.desk().load)
     }
@@ -202,7 +259,14 @@ impl Engine {
 fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     let clock = Instant::now();
     let (made, mut said) = set_up(worn, skeleton);
-    let (mut scene, rest) = match made {
+    let mut sizes = Vec::new();
+    let made = made.and_then(|read| {
+        sizes = size::all(&read.worn);
+        // A shape that cannot be made in this size is taken as it is.
+        let (scene, set) = read.set(&sizes, None).or_else(|e| if sizes.iter().any(|s| *s != 1.0) { read.set(&vec![1.0; sizes.len()], None) } else { Err(e) })?;
+        Ok((read, scene, set))
+    });
+    let (read, mut scene, set) = match made {
         Ok(m) => m,
         Err(why) => {
             said.push(why);
@@ -213,19 +277,22 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     said.append(&mut scene.said);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: rest.0, parts: scene.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), said,
+        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), said,
     }));
+    let (names, meshes): (Vec<u32>, Vec<usize>) = (scene.names.clone(), set.targets.iter().map(|t| t.part.at.points).collect());
+    let mut set = Arc::new(set);
     // Straight and out of the skin at once; what the solver adds comes little by little. Else a top would first be seen as the
     // game has it.
-    s.desk().held = Some((0, Arc::new(scene.held())));
-    let (rider, rig, targets) = (s.clone(), scene.rig.clone(), scene.targets.clone());
+    s.desk().held = Some((0, Arc::new(scene.held()), set.clone()));
+    let rider = s.clone();
     std::thread::spawn(move || guarded(&rider, || {
         // One thread of its own: it must not wait for the solver's.
         match rayon::ThreadPoolBuilder::new().num_threads(1).start_handler(|_| crate::calm()).build() {
-            Ok(one) => one.install(|| ride(&rider, &rig, &targets)),
+            Ok(one) => one.install(|| ride(&rider)),
             Err(e) => rider.desk().ready = Some(Err(format!("no thread: {e}"))),
         }
     }));
+    let mut asked = Instant::now();
     let mut sources: Vec<Source> = Vec::new();
     for round in 1.. {
         let (all, press) = {
@@ -246,12 +313,32 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
         // A bone that is no number for a moment: the next pose will do.
         let clock = Instant::now();
         let Some(pose) = poses(&all, &sources) else { continue };
+        if asked.elapsed() >= ASK {
+            asked = Instant::now();
+            let now = size::all(&read.worn);
+            if now.iter().zip(&sizes).any(|(a, b)| (a - b).abs() > size::SAME) {
+                sizes = now;
+                // The old one is shown until this one stands.
+                match if read.tied(&sizes) { Err(String::new()) } else { read.set(&sizes, Some((&names, &meshes))) } {
+                    Ok((new, its)) => {
+                        (scene, set) = (new, Arc::new(its));
+                        let l = &mut s.desk().load;
+                        l.sized = (l.sized.0 + 1, l.sized.1.max(asked.elapsed().as_secs_f32() * 1e3), sizes.iter().copied().filter(|s| *s != 1.0).collect());
+                    }
+                    Err(_) => {
+                        s.desk().anew = true;
+                        return;
+                    }
+                }
+            }
+        }
+        let pose: Vec<Trs> = set.bones.iter().map(|b| pose[*b]).collect();
         let stats = scene.step(&pose, &press, &params(s.iterations.load(Relaxed).clamp(1, 30), s.parts.load(Relaxed).clamp(1, 32)));
         let held = Arc::new(scene.held());
         let took = clock.elapsed();
         let ms = took.as_secs_f32() * 1e3;
         let mut d = s.desk();
-        d.held = Some((round, held));
+        d.held = Some((round, held, set.clone()));
         let l = &mut d.load;
         (l.updates, l.sum_ms, l.most_ms) = (l.updates + 1, l.sum_ms + ms, l.most_ms.max(ms));
         (l.contacts, l.tangled) = (stats.contacts, stats.tangled);
@@ -261,13 +348,14 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
 }
 
 /// Takes the last answer along to every new pose, and makes the meshes' points of it.
-fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
-    let mut last: Vec<Vec<u64>> = targets.iter().map(Scene::unmoved).collect();
+fn ride(s: &Shared) {
+    let mut last: Vec<Vec<u64>> = Vec::new();
+    let mut shown: Option<Arc<Set>> = None;
     let mut sources: Vec<Source> = Vec::new();
     let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
     loop {
-        let (all, press, (round, held)) = {
+        let (all, press, (round, held, set)) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
@@ -283,11 +371,16 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
             }
         };
         let clock = Instant::now();
-        let known: Vec<_> = all.iter().map_while(|(t, p)| Some((all[0].0 - *t, poses(p, &sources)?))).collect();
+        let known: Vec<_> = all.iter().map_while(|(t, p)| Some((all[0].0 - *t, poses(p, &sources)?))).map(|(t, p)| (t, set.bones.iter().map(|b| p[*b]).collect::<Vec<Trs>>())).collect();
         if known.is_empty() {
             continue;
         }
         let frame = known.get(1).map_or(Duration::ZERO, |k| k.0.min(FRAME));
+        let (rig, targets) = (&*set.rig, &set.targets);
+        if shown.as_ref().is_none_or(|o| !Arc::ptr_eq(o, &set)) {
+            if shown.is_none() { last = targets.iter().map(Scene::unmoved).collect() }
+            (rider, trembling, far) = (Rider::default(), Trembling::default(), 0);
+        }
         let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
         let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
@@ -315,6 +408,10 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
             }
         }
         d.answer = Some(answer).filter(|a| !a.is_empty());
+        if shown.as_ref().is_none_or(|o| !Arc::ptr_eq(o, &set)) {
+            size::show(set.sizes.iter().cloned());
+            shown = Some(set.clone());
+        }
         let l = &mut d.load;
         l.trembling.extend(trembles);
         l.pressed = if press.by.is_empty() { Some((0, 0.0)) } else { rig.say(&press) };

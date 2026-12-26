@@ -56,7 +56,7 @@ pub struct Part {
 
 /// A garment that lies on the breasts is held by the game's own sheet to where they would be without us: points higher up than
 /// this are taken from it. What hangs further down flutters on.
-const TAKEN: f32 = 0.05;
+pub const TAKEN: f32 = 0.05;
 
 /// The two streams the game lights a mesh by, see `shade`: where they are after `points`, and what was in them.
 #[derive(Clone, Debug)]
@@ -90,6 +90,8 @@ pub struct Shape {
     pub trunk: bool,
     /// Tight too and lies over the breasts: it is kept over the skin.
     pub cups: bool,
+    /// In another size than made: `made` and `hang` as the game has them.
+    pub own: Option<crate::size::Own>,
 }
 
 impl Shape {
@@ -107,6 +109,7 @@ pub struct Near {
     pub hang: Vec<[(u16, f32); 8]>,
     pub names: Vec<u32>,
     pub parts: std::ops::Range<usize>,
+    pub own: Option<crate::size::Own>,
 }
 
 /// One of a mesh's streams, `size` bytes a point.
@@ -441,7 +444,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         for (f, mut s) in shapes {
             if f.word == 6 {
                 let from = shape.parts.len();
-                shape.near = Some(Near { made: std::mem::take(&mut s.made), tris: std::mem::take(&mut s.tris), hang: std::mem::take(&mut s.hang), names: std::mem::take(&mut s.names), parts: from..from + s.main });
+                shape.near = Some(Near { made: std::mem::take(&mut s.made), tris: std::mem::take(&mut s.tris), hang: std::mem::take(&mut s.hang), names: std::mem::take(&mut s.names), parts: from..from + s.main, own: None });
             }
             if f.word == 0 {
                 s.parts.iter_mut().for_each(|p| p.far = true);
@@ -449,7 +452,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.parts.extend(s.parts);
             shape.places.extend(s.places);
         }
-        if shape.across == Some(true) || shape.cups {
+        if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at));
         }
         out.said.push(format!(

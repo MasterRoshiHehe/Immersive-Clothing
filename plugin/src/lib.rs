@@ -10,11 +10,14 @@ pub mod mem;
 pub mod press;
 pub mod bridge;
 pub mod cups;
+pub mod iron;
 pub mod tent;
 pub mod ride;
 pub mod scene;
 pub mod settings;
 pub mod original;
+pub mod fit;
+pub mod size;
 pub mod shade;
 pub mod wear;
 #[cfg(windows)]
