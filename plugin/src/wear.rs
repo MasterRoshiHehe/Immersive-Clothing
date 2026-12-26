@@ -125,7 +125,7 @@ fn u32s(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
 
 /// Faces of a list of meshlets (as in JUNKYARD's part.py, GPL-3): groups of at most 128 points, a list of faces with
 /// 7-bit numbers into the group, and the points of all groups.
-fn faces(b: &[u8], points: usize) -> Option<Vec<[u32; 3]>> {
+pub(crate) fn faces(b: &[u8], points: usize) -> Option<Vec<[u32; 3]>> {
     let half = |o: usize| b.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let word = |o: usize| b.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
     let (groups, tris, refs) = (half(0)? as usize, word(4)? as usize, word(8)? as usize);

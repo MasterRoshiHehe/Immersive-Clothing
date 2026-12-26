@@ -9,6 +9,11 @@ use crate::bones::Aff;
 /// picture on it as an angle, 30 the side.
 pub const SLOT: u8 = 4;
 pub const FORMAT: u8 = 0x29;
+/// Points closer than 0.05 mm are on the same place, and look the same way up to 45 degrees apart.
+const SAME: f32 = 2e4;
+const ALIKE: f32 = 0.7;
+/// How often the ways of the points are evened out with those beside them.
+const EVEN: usize = 2;
 
 pub fn normal(w: u32) -> V3 {
     let f = |v: u32| (v & 1023) as f32 / 1023.0 * 2.0 - 1.0;
@@ -111,6 +116,9 @@ pub fn turn(v: V3, by: V3) -> V3 {
 pub struct Faces {
     /// With a bit for each corner at which the face counts the other way round.
     tris: Vec<([u32; 3], u8)>,
+    /// The first of the points on the same place that look the same way as made, as along a seam, and the ones beside that.
+    one: Vec<u32>,
+    next: Vec<Vec<u32>>,
     /// The way out of each point as made, not of length 1.
     pub made: Vec<V3>,
 }
@@ -126,9 +134,30 @@ impl Faces {
             t.iter().filter(|_| n.is_finite()).for_each(|v| if n.norm2() > largest[*v as usize].norm2() { largest[*v as usize] = n });
         }
         let tris = tris.iter().map(|t| (*t, (0..3).fold(0, |b, k| b | u8::from(way(t).dot(largest[t[k] as usize]) < 0.0) << k))).collect();
-        let mut f = Faces { tris, made: Vec::new() };
+        let mut f = Faces { tris, ..Default::default() };
+        f.made = f.ways(made);
+        f.join(made);
         f.made = f.ways(made);
         f
+    }
+
+    /// Finds what is beside each point: points on the same place that look the same way are one there.
+    fn join(&mut self, made: &[V3]) {
+        let mut first = std::collections::HashMap::<[i32; 3], Vec<u32>>::new();
+        let one: Vec<u32> = made.iter().zip(&self.made).enumerate().map(|(v, (p, n))| {
+            let here = first.entry([p.x, p.y, p.z].map(|c| (c * SAME).round() as i32)).or_default();
+            let n = n.normalized();
+            here.iter().copied().find(|o| self.made[*o as usize].normalized().dot(n) > ALIKE).unwrap_or_else(|| { here.push(v as u32); v as u32 })
+        }).collect();
+        let mut next = vec![Vec::<u32>::new(); made.len()];
+        for (t, _) in &self.tris {
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (a, b) = (one[t[a] as usize], one[t[b] as usize]);
+                if a != b { next[a as usize].push(b); next[b as usize].push(a) }
+            }
+        }
+        next.iter_mut().for_each(|n| { n.sort_unstable(); n.dedup() });
+        (self.one, self.next) = (one, next);
     }
 
     pub fn ways(&self, x: &[V3]) -> Vec<V3> {
@@ -138,7 +167,27 @@ impl Faces {
             let n = (b - a).cross(c - a);
             (0..3).for_each(|k| if turned >> k & 1 == 1 { out[t[k] as usize] -= n } else { out[t[k] as usize] += n });
         }
+        self.even(&mut out);
         out
+    }
+
+    /// Light runs evenly over a few points: with faces this large, a point that looks a little off to one side is seen as a corner
+    /// of the faces around it. Those that look elsewhere, over a fold, count for less. The lengths stay.
+    fn even(&self, out: &mut [V3]) {
+        if self.one.is_empty() { return }
+        let mut sum = vec![V3::ZERO; out.len()];
+        out.iter().zip(&self.one).for_each(|(n, o)| sum[*o as usize] += *n);
+        let unit = |n: V3| if n.norm2() > 1e-24 { n.normalized() } else { V3::ZERO };
+        let mut now: Vec<V3> = sum.iter().map(|n| unit(*n)).collect();
+        for _ in 0..EVEN {
+            let was = now.clone();
+            for ((n, w), next) in now.iter_mut().zip(&was).zip(&self.next).filter(|n| !n.1.is_empty()) {
+                let (mut s, mut c) = (V3::ZERO, 1e-6);
+                next.iter().for_each(|o| { let o = was[*o as usize]; let k = w.dot(o).max(0.0).powi(2); s += o * k; c += k });
+                *n = unit(*w + s * (1.0 / c));
+            }
+        }
+        out.iter_mut().zip(&self.one).for_each(|(n, o)| if *n != V3::ZERO { let to = now[*o as usize]; if to != V3::ZERO { *n = to * n.norm() } });
     }
 }
 
@@ -185,6 +234,21 @@ mod tests {
         for (was, is) in f.made.iter().zip(f.ways(&x)) {
             assert!((turn(was.normalized(), between(*was, is)) - is.normalized()).norm() < 1e-4 && is.y.abs() > 1.0);
         }
+    }
+
+    #[test]
+    fn a_dent_in_the_light_is_evened_out_and_what_moves_as_one_is_not_turned() {
+        const N: u32 = 9;
+        let made: Vec<V3> = (0..N * N).map(|i| v3((i % N) as f32, (i / N) as f32, 0.0) * 0.02).collect();
+        let tris: Vec<[u32; 3]> = (0..N * N).filter(|i| i % N + 1 < N && i / N + 1 < N).flat_map(|i| [[i, i + 1, i + N], [i + 1, i + N + 1, i + N]]).collect();
+        let f = Faces::new(&made, &tris);
+        let mut x = made.clone();
+        x[40].z = 0.01;
+        let raw = Faces { one: Vec::new(), next: Vec::new(), ..f.clone() };
+        let most = |f: &Faces| f.ways(&x).iter().zip(&f.made).map(|(a, b)| between(*b, *a).norm()).fold(0.0, f32::max);
+        assert!(most(&raw) > 0.15 && most(&f) < 0.6 * most(&raw), "{} {}", most(&f), most(&raw));
+        let on_edge: Vec<V3> = made.iter().map(|p| v3(p.x, 0.0, p.y)).collect();
+        assert!(f.ways(&on_edge).iter().all(|n| n.normalized().y < -0.999));
     }
 
     #[test]

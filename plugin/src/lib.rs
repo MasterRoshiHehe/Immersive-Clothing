@@ -19,6 +19,8 @@ pub mod original;
 pub mod fit;
 pub mod size;
 pub mod shade;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod trial;
 pub mod wear;
 #[cfg(windows)]
 mod host;

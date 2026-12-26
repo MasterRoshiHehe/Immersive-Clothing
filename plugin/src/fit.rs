@@ -31,6 +31,10 @@ const NECK: f32 = 0.365;
 /// Angle from straight ahead where cloth begins to stay in place, and where it does so altogether.
 const FRONT: f32 = 0.80;
 const SIDE: f32 = 1.48;
+/// What nothing holds up is a band all the way around her: at her sides and her back it goes this share of the way, and from
+/// her sides on it takes this much more of a turn until only its height changes.
+const AROUND: f32 = 0.70;
+const BEHIND: f32 = 0.50;
 /// A lower edge goes up no further than this, and stays this far below the middle. The cloth under it is drawn out over the
 /// second way.
 const RAISED: f32 = 0.030;
@@ -46,6 +50,8 @@ const NARROWER: f32 = 0.050;
 const OPEN: f32 = 0.080;
 const LEAST_OUT: f32 = 0.27;
 const LEAST_BESIDE: f32 = 0.13;
+/// Cloth that ends there and goes on down begins this much further down to do so, or its end would have a corner under the breast.
+const TAPER: f32 = 0.070;
 /// How much closer cloth lies at the smallest size.
 const CLOSER: f32 = 0.5;
 const CLOSEST: f32 = 0.75;
@@ -137,6 +143,8 @@ pub struct Fit {
     /// How far cloth goes towards the middle of a breast from its sides (radians), and how much closer it lies (a share).
     pub narrow: f32,
     pub close: f32,
+    /// How much further down than anything else that begins.
+    pub taper: f32,
     /// Nothing holds the upper edge up: what is above it goes down with it.
     pub free: bool,
 }
@@ -261,7 +269,9 @@ impl Fit {
             (out.min(inner) as f32 - 0.5).max(0.0) * part
         })).fold(f32::MAX, f32::min);
         let mut narrow = NARROWER * ease((beside - LEAST_BESIDE) / 0.12);
+        let mut taper = 0.0;
         if let Some(end) = ends_beside(points, faces) {
+            if !ends { taper = TAPER }
             let room = (end - BREAST - LEAST_OUT) / drawn_in(end);
             narrow = narrow.max(room.min(OPEN) * ease((beside - LEAST_BESIDE) / 0.12));
         }
@@ -269,18 +279,20 @@ impl Fit {
         if down < 0.001 && up == 0.0 { narrow = 0.0 }
         // Cloth drawn together keeps the slopes of its folds.
         let close = ((down + up) / (edge - from)).clamp(CLOSER, CLOSEST);
-        Fit { edge, down: down * share, low: from, up: up * share, narrow: narrow * share, close: close * share, free: !more }
+        Fit { edge, down: down * share, low: from, up: up * share, narrow: narrow * share, close: close * share, taper, free: !more }
     }
 
     /// Where a point of the garment as made comes to lie.
     pub fn moved(&self, p: V) -> V {
-        let bottom = if self.up == 0.0 { self.low } else { self.low - UNDER_IT };
-        if (self.down == 0.0 && self.up == 0.0 && self.close == 0.0) || !(bottom..TOP).contains(&p[2]) || p[1] >= LINE {
+        let bottom = if self.up == 0.0 { self.low } else { self.low - UNDER_IT } - self.taper;
+        if (self.down == 0.0 && self.up == 0.0 && self.close == 0.0) || !(bottom..TOP).contains(&p[2]) || (p[1] >= LINE && !self.free) {
             return p;
         }
         let (turn, far) = polar(p);
         let off = far - chest(turn, p[2]);
-        let share = (1.0 - ease((turn.abs() - FRONT) / (SIDE - FRONT))) * (1.0 - ease((off - NEAR) / (FAR - NEAR)));
+        let near = 1.0 - ease((off - NEAR) / (FAR - NEAR));
+        let front = (1.0 - ease((turn.abs() - FRONT) / (SIDE - FRONT))) * near;
+        let share = if self.free { near * AROUND + front * (1.0 - AROUND) } else { front };
         if share <= 0.0 {
             return p;
         }
@@ -298,13 +310,15 @@ impl Fit {
         let to_z = z + by * share;
         let ends = self.edge.min(TOP - FADES);
         // The sides and the way off the skin: at the breasts only, and softly out from there.
-        let here = ease((z - bottom) / 0.04) * (1.0 - ease((z - ends) / (TOP - ends)));
+        let here = ease((z - bottom) / (0.04 + self.taper)) * (1.0 - ease((z - ends) / (TOP - ends)));
         let t = turn.abs();
         let by = if t < BREAST { (std::f32::consts::PI * t / BREAST).sin() } else { -drawn_in(t) };
         let to_turn = turn + turn.signum() * by * self.narrow * here;
         // Down along her front, as far off it as before or closer.
-        let off = if off > 0.0 { off * (1.0 - self.close * here * share) } else { off };
-        let r = (off + chest(to_turn, to_z)).max(0.02);
+        let off = if off > 0.0 { off * (1.0 - self.close * here * front) } else { off };
+        // Her body is only known in front.
+        let behind = ease((t - SIDE) / BEHIND);
+        let r = (off + chest(to_turn, to_z) * (1.0 - behind) + chest(turn, z) * behind).max(0.02);
         [r * to_turn.sin(), LINE - r * to_turn.cos(), to_z]
     }
 }
@@ -455,9 +469,16 @@ mod tests {
     fn the_rest_of_her_clothes_stays() {
         let (p, f) = top(0.18, 0.30, false);
         let fit = Fit::new(&p, &f, 0.5);
-        for q in [[0.0, -0.1, 0.05], [0.1, 0.1, 0.28], [0.4, 0.0, 0.3], [0.05, -0.3, 0.27], [0.0, -0.05, 0.45]] {
+        for q in [[0.0, -0.1, 0.05], [0.4, 0.0, 0.3], [0.4, 0.1, 0.28], [0.05, -0.3, 0.27], [0.0, -0.05, 0.45]] {
             assert_eq!(fit.moved(q), q);
         }
+        // Her back: a band comes along there, what hangs on her shoulders stays.
+        let back = [0.1, 0.1, 0.28];
+        let to = fit.moved(back);
+        assert!(to[2] < back[2] - 0.005 && (0..2).all(|k| (to[k] - back[k]).abs() < 1e-4), "{to:?}");
+        let (p, f) = top(0.18, 0.30, true);
+        assert_eq!(Fit::new(&p, &f, 0.5).moved(back), back);
+        let (p, f) = top(0.18, 0.30, false);
         assert_eq!(Fit::new(&p, &f, 1.0), Fit::default());
         assert_eq!(Fit::new(&p, &f, f32::NAN), Fit::default());
         assert_eq!(Fit::new(&[], &[[0, 1, 2]], 0.5), Fit::default());

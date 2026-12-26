@@ -10,6 +10,7 @@ use crate::log::Log;
 use crate::mem::{bytes, read, write};
 use crate::renderer::Renderer;
 use crate::settings::File;
+use crate::trial::Trial;
 use crate::wear::{Part, WIDE};
 
 /// An outfit must stay this long before it is taken on, and
@@ -35,6 +36,8 @@ const FAIR: u32 = 4;
 const PHONE: Duration = Duration::from_millis(100);
 /// The key for a clip report, Scroll Lock.
 const MARK: i32 = 0x91;
+/// Held down with it: the trial of changed faces.
+const TRIAL: i32 = 0x10;
 const REPORT: Duration = Duration::from_secs(60);
 
 /// A mesh of ours in the game, and what we last put there.
@@ -191,6 +194,7 @@ pub fn run() -> ! {
     let mut cost = Cost::default();
     let mut press = Arc::default();
     let (mut phone, mut next_phone, mut asked) = (false, now, false);
+    let mut trial: Option<Trial> = None;
     loop {
         // While the phone is out nothing is worked out, written or sent: the clothes keep the shape they have and follow
         // the bones.
@@ -208,6 +212,10 @@ pub fn run() -> ! {
                 phone = out;
                 log.say(if out { "the phone is out, resting" } else { "the phone is away, going on" });
             }
+        }
+        let end = phone || outfit.as_ref().is_none_or(|o| o.failed);
+        if trial.as_mut().is_some_and(|t| !t.go_on(end, &log)) {
+            trial = None;
         }
         if phone {
             last = now;
@@ -371,7 +379,11 @@ pub fn run() -> ! {
             }
         }
         marks.try_iter().for_each(|m| log.say(&m));
-        let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(MARK) } < 0;
+        let held = |key| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) } < 0;
+        let down = held(MARK);
+        if down && !key && held(TRIAL) && trial.is_none() {
+            trial = Trial::start(o.meshes.iter().map(|m| &m.part), renderer, &log);
+        }
         if down && !std::mem::replace(&mut key, down) && let Some(s) = crate::bones::Skeleton::read(o.skeleton) {
             let (worn, own, named) = (o.worn.clone(), o.meshes.iter().map(|m| m.part.clone()).collect::<Vec<_>>(), o.named.clone());
             let (folder, tell) = (folder.clone(), tell_mark.clone());

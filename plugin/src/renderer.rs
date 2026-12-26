@@ -85,6 +85,12 @@ impl Renderer {
         }))
     }
 
+    /// Whether a place lies in the memory the runner is told about.
+    pub fn holds(self, base: usize, at: usize, len: usize) -> bool {
+        let [Some(a), Some(size), Some(_)] = WINDOWS.map(|w| read::<usize>(base + w)) else { return false };
+        at >= a && at + len <= a.saturating_add(size)
+    }
+
     /// Script thread only. `false`: the game's window for these buffers is not there yet.
     pub fn show(self, base: usize, at: usize, len: usize) -> bool {
         let [Some(a), Some(size), Some(b)] = WINDOWS.map(|w| read::<u64>(base + w)) else { return false };
