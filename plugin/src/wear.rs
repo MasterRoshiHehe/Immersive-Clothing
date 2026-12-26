@@ -16,9 +16,13 @@ const BONES: [(u8, u8); 2] = [(20, 16), (21, 17)];
 const CLOTH: f32 = 0.08;
 /// Above this share of the body's shape bones a piece without clothing bones is skin, or as tight as skin.
 const SKIN: f32 = 0.2;
+/// A closed suit that also covers hands and legs hangs on those less, but by more than this.
+const SUIT: f32 = 0.1;
+/// More points than this mostly on fingers are hands.
+const HANDS: usize = 100;
 
 /// Room added to the box of a mesh. No point is moved further than `scene::MOST`.
-const MARGIN: f32 = 0.07;
+const MARGIN: f32 = 0.09;
 /// Whether that is done at all.
 pub static WIDE: AtomicBool = AtomicBool::new(true);
 
@@ -57,6 +61,8 @@ pub struct Shape {
     pub main: usize,
     /// Points and faces of the near drawable, when `made` is not from that one: what is seen from close by.
     pub near: Option<(Vec<V3>, Vec<[u32; 3]>)>,
+    /// As tight as skin and counted as such, but a garment that is closed over the chest: it goes straight across there.
+    pub suit: bool,
 }
 
 /// One of a mesh's streams, `size` bytes a point.
@@ -258,6 +264,10 @@ const BRA: [&str; 10] = [
     "Breast01_C", "Breast02_C", "Breast02_I", "Breast02_O", "Breast03_C", "Breast03_I", "Breast03_O", "Breast04_C", "Breast04_I", "Strap01_C",
 ];
 
+pub fn bra() -> Vec<u32> {
+    BRA.iter().flat_map(|n| ["L", "R"].map(|s| joaat(&format!("GM_BRA_{s}_{n}")))).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Is {
     Skin,
@@ -315,7 +325,7 @@ pub fn find(pieces: &[Piece]) -> Vec<Found> {
 /// one has two to three times the points for the same shape. The others follow it.
 pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     let body: Vec<u32> = BODY.iter().map(|n| joaat(&format!("BM_{n}"))).collect();
-    let bra: Vec<u32> = BRA.iter().flat_map(|n| ["L", "R"].map(|s| joaat(&format!("GM_BRA_{s}_{n}")))).collect();
+    let bra = bra();
     let mut out = Worn::default();
     for group in found.chunk_by(|a, b| a.piece == b.piece) {
         let i = group[0].piece;
@@ -329,6 +339,15 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         let brought = |n: u32| !on_person.contains_key(&n) && !bra.contains(&n);
         let (cloth, skin) = (shape.share(brought), shape.share(|n| body.contains(&n) || bra.contains(&n)));
         let is = if cloth >= CLOTH { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
+        // Her own trunk is closed too. It ends in hands and has no legs, which no suit does.
+        let of = |names: Vec<String>| -> Vec<bool> { let all: Vec<u32> = names.iter().map(|n| joaat(n)).collect(); shape.names.iter().map(|n| all.contains(n)).collect() };
+        let hand = of(["L", "R"].iter().flat_map(|s| (0..5).flat_map(move |f| (0..4).map(move |k| format!("SKEL_{s}_Finger{f}{k}")))).collect());
+        let leg = of(["SKEL_L_Calf", "SKEL_R_Calf", "BM_L_Calf", "BM_R_Calf"].map(str::to_owned).to_vec());
+        // Long sleeves hang on the fingers a little as well.
+        let hands = shape.hang.iter().filter(|h| h.iter().filter(|h| hand[h.0 as usize]).map(|h| h.1).sum::<f32>() > 0.5).count() > HANDS;
+        let legs = shape.hang.iter().flatten().any(|h| h.1 > 0.0 && leg[h.0 as usize]);
+        shape.suit = is != Is::Cloth && skin > SUIT && (legs || !hands) && crate::tent::closed(&shape.made, &shape.tris);
+        let is = if shape.suit { Is::Skin } else { is };
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {
@@ -341,8 +360,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.places.extend(s.places);
         }
         out.said.push(format!(
-            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game",
-            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0,
+            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game{}",
+            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, if shape.suit { ", closed over the chest" } else { "" },
         ));
         match is {
             Is::Cloth => out.cloth.push(shape),

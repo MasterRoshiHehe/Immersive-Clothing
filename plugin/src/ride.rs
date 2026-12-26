@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use crate::bones::{Aff, Trs};
 use crate::press::Press;
 use crate::scene::{Bone, Hang, bend, place};
+use crate::tent::Tent;
 
 /// Two places of two layers further apart than this do not know of each other.
 const NEAR: f32 = 0.025;
@@ -20,10 +21,18 @@ const NEAR: f32 = 0.025;
 const KEEP: f32 = 0.012;
 /// What evening out may leave of it.
 const LEAST: f32 = 0.004;
+/// Cloth that came forward by more than this did.
+const CAME: f32 = 0.001;
+/// What is kept free over it at least.
+const ROOM: f32 = 0.008;
 /// Farthest one hold moves a point.
 const MOST: f32 = 0.05;
+/// A way longer than this is none.
+const FAR: f32 = 0.15;
 /// Seconds in which most of the way from one answer to the next is gone.
 const FADE: f32 = 0.15;
+/// The same for cloth that comes forward between the breasts.
+const RISE: f32 = 0.1;
 /// How many times the way each point was pushed is evened out with those next to it.
 const EVEN: usize = 2;
 /// Every so many points of the chest are watched for trembling.
@@ -52,6 +61,7 @@ pub struct Rig {
     pub from: Vec<usize>,
     /// The bone of the ribcage.
     pub chest: Option<usize>,
+    pub tent: Option<Tent>,
 }
 
 /// An answer, and what holds in it.
@@ -76,28 +86,37 @@ impl Sheets {
         }).collect())
     }
 
-    /// What holds in the clothes at `x` over `skin`.
-    fn holds(&mut self, x: &[V3], skin: &Body) -> Vec<Vec<Hold>> {
+    /// What holds in the clothes at `free` over `skin` and between them, and then where they were brought `lift` forward to `x`.
+    fn holds(&mut self, free: &[V3], x: &[V3], lift: &[V3], skin: &Body) -> Vec<Vec<Hold>> {
+        let mut all = self.between(free, Some(skin), &[]);
+        if self.0.len() > 1 && lift.iter().any(|l| l.norm() > CAME) {
+            all.iter_mut().zip(self.between(x, None, lift)).for_each(|(a, b)| a.extend(b));
+        }
+        all
+    }
+
+    /// With `lift` only what lies over cloth that came forward.
+    fn between(&mut self, x: &[V3], skin: Option<&Body>, lift: &[V3]) -> Vec<Vec<Hold>> {
         self.0.par_iter_mut().for_each(|s| s.0.set(x));
         let from = x.len() as u32;
         (0..self.0.len()).map(|l| {
             let (up, mine) = &self.0[l];
             let mut all: Vec<Hold> = Vec::new();
-            let mut under: Vec<(&Body, u32)> = vec![(skin, from)];
+            let mut under: Vec<(&Body, u32)> = skin.into_iter().map(|s| (s, from)).collect();
             under.extend(self.0[..l].iter().map(|s| (&s.0, 0)));
             for (low, by) in under {
                 // Points over faces.
                 all.par_extend(mine.par_iter().with_min_len(64).filter_map(|&v| {
                     let (t, w) = low.on(x[v as usize], NEAR)?;
-                    hold(x, up.vert_n[v as usize], ([v; 3], [1.0, 0.0, 0.0]), low, (t, w), by)
+                    hold(x, up.vert_n[v as usize], ([v; 3], [1.0, 0.0, 0.0]), low, (t, w), by, lift)
                 }));
             }
             // Faces over points of the garments below.
             for (low, points) in &self.0[..l] {
-                all.par_extend(points.par_iter().with_min_len(64).filter_map(|&v| {
+                all.par_extend(points.par_iter().with_min_len(64).filter(|v| lift.get(**v as usize).is_none_or(|l| l.norm() > CAME)).filter_map(|&v| {
                     let (t, w) = up.on(x[v as usize], NEAR)?;
                     let n = (up.vert_n[t[0] as usize] * w[0] + up.vert_n[t[1] as usize] * w[1] + up.vert_n[t[2] as usize] * w[2]).normalized();
-                    hold(x, n, (t, w), low, corner(low, v)?, 0)
+                    hold(x, n, (t, w), low, corner(low, v)?, 0, lift)
                 }));
             }
             all
@@ -115,10 +134,19 @@ fn at(x: &[V3], (t, w): ([u32; 3], [f32; 3])) -> V3 {
     x[t[0] as usize] * w[0] + x[t[1] as usize] * w[1] + x[t[2] as usize] * w[2]
 }
 
-fn hold(x: &[V3], n: V3, up: ([u32; 3], [f32; 3]), low: &Body, (t, w): ([u32; 3], [f32; 3]), by: u32) -> Option<Hold> {
+fn hold(x: &[V3], n: V3, up: ([u32; 3], [f32; 3]), low: &Body, (t, w): ([u32; 3], [f32; 3]), by: u32, lift: &[V3]) -> Option<Hold> {
     let [a, b, c] = t.map(|v| low.pos[v as usize]);
     let out = (b - a).cross(c - a).normalized();
     let gap = (at(x, up) - at(&low.pos, (t, w))).dot(out);
+    // Cloth below that came forward may be in front of this one by as much: it has to give way.
+    let mut gap = gap;
+    if !lift.is_empty() {
+        let came = t.iter().zip(w).map(|(v, w)| lift[*v as usize].norm() * w).sum::<f32>();
+        if came < CAME || gap < -0.005 - came {
+            return None;
+        }
+        gap = gap.max(ROOM);
+    }
     // Sheets that look another way are other parts of the body.
     (n.dot(out) > 0.4 && gap > -0.005).then(|| Hold { up, low: (t.map(|v| v + by), w), gap: gap.min(KEEP) })
 }
@@ -145,18 +173,27 @@ pub struct Rider {
     last: Option<Arc<Held>>,
     /// What is left of the way from the shape shown before the last change of answers.
     fade: Vec<V3>,
+    /// How far each point comes forward between the breasts, see `tent`.
+    lift: Vec<V3>,
 }
 
 impl Rider {
     /// `dt`: seconds since the last frame.
     pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
-        let mut out = rig.ride(held, pose, press);
+        let new = rig.lift(held, pose);
+        if self.lift.len() == new.len() {
+            let share = 1.0 - (-dt / RISE).exp();
+            self.lift.iter_mut().zip(new).for_each(|(l, n)| *l = *l + (n - *l) * share);
+        } else {
+            self.lift = new;
+        }
+        let mut out = rig.ride(held, pose, press, &self.lift);
         let keep = (-dt / FADE).exp();
         self.fade.par_iter_mut().with_min_len(1024).for_each(|f| *f = *f * keep);
         match &self.last {
             Some(old) if Arc::ptr_eq(old, held) => {}
             Some(old) => {
-                let before = rig.ride(old, pose, press);
+                let before = rig.ride(old, pose, press, &self.lift);
                 self.fade.par_iter_mut().zip(&before).zip(&out).with_min_len(1024).for_each(|((f, b), o)| *f = *f + *b - *o);
             }
             None => self.fade = vec![V3::ZERO; out.len()],
@@ -234,23 +271,40 @@ impl Rig {
         self.pressed(press).map(|_| (press.by.len(), press.by.iter().map(|b| b.1.norm() * 1e3).fold(0.0, f32::max)))
     }
 
-    /// The answer `held` taken along to another pose, in the space of the shape as made.
-    pub fn ride(&self, held: &Held, pose: &[Trs], press: &Press) -> Vec<V3> {
+    /// How far each point of the clothes is to come forward in this pose. Empty when nothing worn is like that.
+    pub fn lift(&self, held: &Held, pose: &[Trs]) -> Vec<V3> {
+        let Some(tent) = &self.tent else { return Vec::new() };
+        let mut out = vec![V3::ZERO; self.made.len() + self.skin_made.len()];
+        tent.lift(&self.mats(pose), &held.moved, &mut out);
+        out
+    }
+
+    /// The answer `held` taken along to another pose, in the space of the shape as made. `lift`: see there. After the points
+    /// of the clothes come those of the skin, of which only suits move.
+    pub fn ride(&self, held: &Held, pose: &[Trs], press: &Press, lift: &[V3]) -> Vec<V3> {
         let m = self.mats(pose);
         let hang = bend(&m, &self.hang);
         let mut x: Vec<V3> = hang.par_iter().zip(&self.made).zip(&held.moved).with_min_len(1024).map(|((a, p), by)| a.point(*p + *by)).collect();
         let own = x.clone();
-        x.extend(place(&bend(&m, &self.skin_hang), &self.skin(press)));
+        x.iter_mut().zip(lift).for_each(|(x, l)| *x = *x + *l);
+        // Where they are without the layers below.
+        let free = x.clone();
+        let skin = bend(&m, &self.skin_hang);
+        x.extend(place(&skin, &self.skin(press)));
+        let n = own.len();
+        let of_skin = lift.get(n..).unwrap_or(&[]);
+        x[n..].iter_mut().zip(of_skin).for_each(|(x, l)| *x = *x + *l);
         // From the skin outwards, so that what one layer gives way the next one gets to feel.
         for (l, holds) in held.holds.iter().enumerate() {
             push(holds, KEEP, &mut x);
-            self.even_out(self.from[l]..self.from[l + 1], &own, &mut x);
+            self.even_out(self.from[l]..self.from[l + 1], &free, &mut x);
             push(holds, LEAST, &mut x);
         }
-        x.par_iter().zip(&own).zip(&hang).zip(&held.moved).with_min_len(1024).map(|(((x, o), a), by)| {
+        let mut out: Vec<V3> = x.par_iter().zip(&own).zip(&hang).zip(&held.moved).with_min_len(1024).map(|(((x, o), a), by)| {
             let d = *x - *o;
-            if d == V3::ZERO { *by } else { a.undo_way(d).filter(|d| d.is_finite() && d.norm() < 0.1).map_or(*by, |d| *by + d) }
-        }).collect()
+            if d == V3::ZERO { *by } else { a.undo_way(d).filter(|d| d.is_finite() && d.norm() < FAR).map_or(*by, |d| *by + d) }}).collect();
+        out.extend(skin.iter().zip(of_skin).map(|(a, l)| if *l == V3::ZERO { V3::ZERO } else { a.undo_way(*l).filter(|d| d.is_finite() && d.norm() < FAR).unwrap_or(V3::ZERO) }));
+        out
     }
 
     /// The holds push single points. Evened out with those around it, a garment gives way as a whole and not in dents.
@@ -271,9 +325,14 @@ impl Rig {
 
     /// `moved` as an answer for `pose`.
     pub fn held(&self, sheets: &mut Sheets, moved: Vec<V3>, pose: &[Trs], skin: &Body) -> Held {
-        let hang = bend(&self.mats(pose), &self.hang);
-        let x: Vec<V3> = hang.iter().zip(&self.made).zip(&moved).map(|((a, p), by)| a.point(*p + *by)).collect();
-        Held { holds: sheets.holds(&x, skin), moved }
+        let m = self.mats(pose);
+        let free: Vec<V3> = bend(&m, &self.hang).iter().zip(&self.made).zip(&moved).map(|((a, p), by)| a.point(*p + *by)).collect();
+        let mut held = Held { holds: Vec::new(), moved };
+        let lift = self.lift(&held, pose);
+        let mut x = free.clone();
+        x.iter_mut().zip(&lift).for_each(|(x, l)| *x = *x + *l);
+        held.holds = sheets.holds(&free, &x, &lift, skin);
+        held
     }
 }
 
@@ -309,11 +368,11 @@ mod tests {
         let rig = Rig {
             bones: (0..3).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
             skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![(8, (0..36).collect())], made: made.clone(), hang: (0..72).map(|v| on(1 + (v >= 36) as u16)).collect(),
-            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None,
+            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None, tent: None,
         };
         let held = rig.held(&mut Sheets::new(&cloth, &made), vec![V3::ZERO; 72], &[at(0.0), at(0.0), at(0.0)], &skin);
         let off = |pose: [f32; 3]| {
-            let moved = rig.ride(&held, &pose.map(at), &Press::default());
+            let moved = rig.ride(&held, &pose.map(at), &Press::default(), &[]);
             (0..36).map(|v| (moved[v].z + pose[1], moved[v + 36].z + pose[2])).collect::<Vec<_>>()
         };
         assert!(off([0.0; 3]).iter().all(|o| o.0.abs() < 1e-5 && o.1.abs() < 1e-5));
@@ -324,7 +383,7 @@ mod tests {
         // The skin rises: both give way.
         assert!(off([0.02, 0.0, 0.0]).iter().all(|o| (o.0 - 0.02).abs() < 1e-3 && (o.1 - 0.02).abs() < 1e-3));
         // Skin that bulges pushes them out as well, and what is pressed in pulls nothing.
-        let bulge = |points: usize, by: f32| rig.ride(&held, &[at(0.0); 3], &Press::new(points, (0..36).map(|v| (v, v3(0.0, 0.0, by))).collect()));
+        let bulge = |points: usize, by: f32| rig.ride(&held, &[at(0.0); 3], &Press::new(points, (0..36).map(|v| (v, v3(0.0, 0.0, by))).collect()), &[]);
         assert!((0..36).all(|v| { let m = bulge(8, 0.02); (m[v].z - 0.02).abs() < 1e-3 && (m[v + 36].z - 0.02).abs() < 1e-3 }));
         assert!(bulge(8, -0.01).iter().chain(&bulge(9, 0.02)).all(|m| m.norm() < 1e-5));
     }
@@ -336,7 +395,7 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: vec![Bone { undo: at(0.0).matrix(), made: at(0.0) }],
-            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None,
+            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None, tent: None,
         };
         let answer = |by: f32| Arc::new(Held { moved: vec![v3(0.0, 0.0, by); 36], holds: vec![vec![]] });
         let (one, two, mut rider) = (answer(0.0), answer(0.01), Rider::default());
@@ -359,7 +418,7 @@ mod tests {
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
         let rig = Rig {
             bones: (0..2).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
-            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0),
+            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0), tent: None,
         };
         let still = vec![V3::ZERO; 80];
         let mut t = Trembling::default();

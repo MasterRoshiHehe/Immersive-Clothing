@@ -6,6 +6,7 @@ pub mod garment;
 pub mod mark;
 pub mod mem;
 pub mod press;
+pub mod tent;
 pub mod ride;
 pub mod scene;
 pub mod settings;
