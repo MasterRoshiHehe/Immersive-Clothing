@@ -1,5 +1,6 @@
 //! OGC cloth contact for the played character of Leonida, as a plugin for ViceHook and VISE.
 pub mod bones;
+pub mod edge;
 pub mod engine;
 pub mod firm;
 pub mod foresee;
@@ -13,6 +14,8 @@ pub mod tent;
 pub mod ride;
 pub mod scene;
 pub mod settings;
+pub mod original;
+pub mod shade;
 pub mod wear;
 #[cfg(windows)]
 mod host;

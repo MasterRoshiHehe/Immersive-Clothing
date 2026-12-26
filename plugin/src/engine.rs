@@ -40,12 +40,21 @@ pub enum Source {
 pub struct Ready {
     pub names: Vec<u32>,
     pub made: HashMap<u32, Made>,
-    pub parts: Vec<Part>,
+    /// With the slopes that go with our words for the way the points look.
+    pub parts: Vec<(Part, Option<Vec<u8>>)>,
     pub said: Vec<String>,
 }
 
 /// New points for the meshes, by number, only for those that changed.
-pub type Answer = Vec<(usize, Vec<u64>)>;
+pub type Answer = Vec<(usize, New)>;
+
+/// What a mesh is to hold: from `garment::BOX` on its box and its points, and the words for the way they look, if those are
+/// ours to say.
+#[derive(Clone, Debug)]
+pub struct New {
+    pub points: Vec<u64>,
+    pub look: Vec<u32>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Load {
@@ -204,8 +213,11 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     said.append(&mut scene.said);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: rest.0, parts: scene.targets.iter().map(|t| t.part.clone()).collect(), said,
+        names: scene.names.clone(), made: rest.0, parts: scene.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), said,
     }));
+    // Straight and out of the skin at once; what the solver adds comes little by little. Else a top would first be seen as the
+    // game has it.
+    s.desk().held = Some((0, Arc::new(scene.held())));
     let (rider, rig, targets) = (s.clone(), scene.rig.clone(), scene.targets.clone());
     std::thread::spawn(move || guarded(&rider, || {
         // One thread of its own: it must not wait for the solver's.
@@ -290,7 +302,7 @@ fn ride(s: &Shared, rig: &Rig, targets: &[Target]) {
             cut += c;
             if t.part.differ(&q, &last[i], OFF) {
                 last[i].clone_from(&q);
-                answer.push((i, q));
+                answer.push((i, New { points: q, look: t.look(rider.turned()) }));
             }
         }
         let mut d = s.desk();

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use crate::engine::{Engine, Ready, Source};
+use crate::engine::{Engine, New, Ready, Source};
 use crate::garment::{BOX, BOX_WORDS, HEADER, Piece, pieces};
 use crate::host;
 use crate::log::Log;
@@ -15,7 +15,7 @@ use crate::wear::{Part, WIDE};
 /// An outfit must stay this long before it is taken on, and
 const STILL: Duration = Duration::from_millis(1_500);
 /// this long on the figure that shows it while clothes are chosen.
-const SHOWN: Duration = Duration::from_millis(100);
+const SHOWN: Duration = Duration::from_millis(30);
 /// A figure's outfit that was not understood may not have been there as a whole yet: once more, this much later.
 const ONCE_MORE: Duration = Duration::from_millis(1_000);
 /// After a change of person, a load or a pause: hands off for this long.
@@ -43,6 +43,11 @@ struct Mesh {
     /// From `BOX` on: the box, then the points.
     now: Vec<u64>,
     ours: bool,
+    /// The slopes to put there once, until they are, and whether the points taken from the game's sheet are.
+    flat: Option<Vec<u8>>,
+    took: bool,
+    /// The words we last put there for the way its points look.
+    lit: Vec<u32>,
 }
 
 impl Mesh {
@@ -52,11 +57,38 @@ impl Mesh {
         read::<usize>(g.buffer + 0x18) == Some(g.points) && [0, 2, BOX_WORDS, BOX_WORDS + g.count / 2, BOX_WORDS + g.count - 1].iter().all(|&i| read::<u64>(g.points + BOX + 8 * i) == Some(self.now[i]))
     }
 
-    fn put(&mut self, q: Vec<u64>, renderer: Renderer) -> bool {
+    /// `look`: what is to go along, if it lies right behind the points. One write and one word to the renderer are half of two.
+    fn put(&mut self, q: Vec<u64>, look: &[u32], renderer: Renderer) -> bool {
         let g = &self.part.at;
-        let ok = write(g.points + BOX, &q) && renderer.show(host::base(), g.points, HEADER + 8 * g.count);
+        if !self.ours { crate::original::keep(g.points, self.part.as_was()); }
+        let ok = if look.is_empty() { write(g.points + BOX, &q) } else {
+            write(g.points + BOX, &q.iter().flat_map(|q| [*q as u32, (*q >> 32) as u32]).chain(look.iter().copied()).collect::<Vec<u32>>())
+        } && renderer.show(host::base(), g.points, HEADER + 8 * g.count + 4 * look.len());
         self.now = q;
         self.ours = true;
+        ok
+    }
+
+    /// A stream after the points.
+    fn put_stream<T: Copy>(&self, at: usize, all: &[T], renderer: Renderer) -> bool {
+        let at = self.part.at.points + at;
+        write(at, all) && renderer.show(host::base(), at, size_of_val(all))
+    }
+
+    fn put_all(&mut self, New { points, look }: New, renderer: Renderer) -> bool {
+        let behind = self.part.look.as_ref().is_some_and(|l| l.at == BOX + 8 * points.len());
+        self.put(points, if behind { &look } else { &[] }, renderer) && self.put_look(look, behind, renderer)
+    }
+
+    /// `there`: the words are in place already.
+    fn put_look(&mut self, words: Vec<u32>, there: bool, renderer: Renderer) -> bool {
+        if !std::mem::replace(&mut self.took, true) && let Some((at, _, ours)) = &self.part.taken && !self.put_stream(*at, ours, renderer) {
+            return false;
+        }
+        let Some(look) = self.part.look.as_ref().filter(|_| !words.is_empty()) else { return true };
+        let flat = self.flat.take();
+        let ok = (there || self.put_stream(look.at, &words, renderer)) && look.slopes.as_ref().zip(flat).is_none_or(|((at, _), flat)| self.put_stream(*at, &flat, renderer));
+        self.lit = words;
         ok
     }
 
@@ -67,9 +99,23 @@ impl Mesh {
 
     /// The game's own points again.
     fn give_back(&mut self, renderer: Renderer) {
+        let points = self.part.at.points;
         if std::mem::take(&mut self.ours) && self.all_ours() {
-            self.put(self.part.as_was(), renderer);
+            self.put(self.part.as_was(), &[], renderer);
             self.ours = false;
+        }
+        crate::original::forget(points);
+        if std::mem::take(&mut self.took) && let Some((at, own, ours)) = &self.part.taken
+            && read::<usize>(self.part.at.buffer + 0x18) == Some(self.part.at.points) && bytes(self.part.at.points + at, ours.len()).as_ref() == Some(ours)
+        {
+            self.put_stream(*at, own, renderer);
+        }
+        // Even where somebody else has changed the points, or what we made of these would be taken for the game's own.
+        let (g, lit) = (&self.part.at, std::mem::take(&mut self.lit));
+        let there = |at: usize| read::<usize>(g.buffer + 0x18) == Some(g.points) && bytes(g.points + at, 4 * lit.len()).is_some_and(|b| b.chunks_exact(4).zip(&lit).all(|(b, w)| b == w.to_le_bytes()));
+        if let Some(look) = self.part.look.as_ref().filter(|l| !lit.is_empty() && there(l.at)) {
+            self.put_stream(look.at, &look.words, renderer);
+            if let Some((at, own)) = &look.slopes { self.put_stream(*at, own, renderer); }
         }
     }
 }
@@ -81,7 +127,7 @@ struct Outfit {
     skeleton: usize,
     meshes: Vec<Mesh>,
     /// New points not sent yet, by mesh, and the order they go in.
-    waiting: Vec<Option<Vec<u64>>>,
+    waiting: Vec<Option<New>>,
     order: VecDeque<usize>,
     /// The same for meshes that are only seen from further away.
     later: VecDeque<usize>,
@@ -190,7 +236,7 @@ pub fn run() -> ! {
                 if o.running {
                     o.tell(&log, &mut cost);
                 }
-                left.extend(o.meshes.into_iter().filter(|m| m.ours));
+                left.extend(o.meshes.into_iter().filter(|m| m.ours || m.took || !m.lit.is_empty()));
             }
             let rest = if swapped || person.is_none() { QUIET } else if paused { STILL } else { Duration::ZERO };
             (seen, quiet) = (None, quiet.max(now + rest));
@@ -300,7 +346,7 @@ pub fn run() -> ! {
             let Some(q) = o.waiting[i].take() else { continue };
             let m = &mut o.meshes[i];
             put += 1;
-            cost.points += q.len();
+            cost.points += q.points.len();
             if !m.same() {
                 log.say(&format!("mesh {i} was changed by somebody else, starting over"));
                 // Not ours to put back any more.
@@ -308,7 +354,7 @@ pub fn run() -> ! {
                 o.failed = true;
                 break;
             }
-            if !m.put(q, renderer) {
+            if !m.put_all(q, renderer) {
                 o.failed = true;
                 break;
             }
@@ -352,7 +398,7 @@ impl Outfit {
         }).collect::<Result<Vec<_>, String>>()?;
         self.named = r.names.iter().zip(&from).filter_map(|(n, s)| match s { Source::Slot(s) => Some((*n, *s)), Source::On(..) => None }).collect();
         self.since = Instant::now();
-        self.meshes = r.parts.into_iter().map(|p| Mesh { now: p.as_was(), part: p, ours: false }).collect();
+        self.meshes = r.parts.into_iter().map(|(p, flat)| Mesh { now: p.as_was(), part: p, ours: false, flat, took: false, lit: Vec::new() }).collect();
         self.waiting = vec![None; self.meshes.len()];
         self.engine.bones(from);
         Ok(())
@@ -387,7 +433,7 @@ impl Outfit {
         }
         self.turn += 1;
         let m = &self.meshes[self.turn % self.meshes.len()];
-        if m.part.loose_now().is_none_or(|l| l != m.part.loose) {
+        if (m.took || m.part.taken.is_none()) && m.part.loose_now().is_none_or(|l| l != m.part.loose) {
             log.say("the points the game moves by itself are others now, starting over");
             return false;
         }

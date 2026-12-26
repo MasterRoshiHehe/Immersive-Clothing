@@ -40,7 +40,7 @@ pub fn pointer(at: usize) -> Option<usize> {
 
 /// Writes where the game's own data is. `false`: nothing, or not all of it, could be written.
 #[cfg(windows)]
-pub fn write(at: usize, words: &[u64]) -> bool {
+pub fn write(at: usize, words: &[impl Copy]) -> bool {
     use windows_sys::Win32::System::{Diagnostics::Debug::WriteProcessMemory, Threading::GetCurrentProcess};
     let (mut done, len) = (0, size_of_val(words));
     plain(at) && unsafe { WriteProcessMemory(GetCurrentProcess(), at as _, words.as_ptr().cast(), len, &mut done) != 0 && done == len }

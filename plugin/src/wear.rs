@@ -9,6 +9,7 @@ use crate::bones::{Made, joaat, records};
 use crate::garment::{BOX, BOX_WORDS, Geometry, HEADER, Model, POSITION, Packing, Piece, drawables};
 use crate::mem::{bytes, pointer, read};
 use crate::press::{Press, now};
+use crate::shade;
 
 /// Bone numbers and shares of a point, four and four more.
 const BONES: [(u8, u8); 2] = [(20, 16), (21, 17)];
@@ -46,6 +47,24 @@ pub struct Part {
     pub loose: Vec<bool>,
     /// Only seen from further away.
     pub far: bool,
+    /// Which way its points look, where the mesh has that the usual way.
+    pub look: Option<Look>,
+    /// The stream of the bone numbers where we take points from the game's sheet: where it is, as it was, and without the names
+    /// of the sheet's corners for those points.
+    pub taken: Option<(usize, Vec<u8>, Vec<u8>)>,
+}
+
+/// A garment that lies on the breasts is held by the game's own sheet to where they would be without us: points higher up than
+/// this are taken from it. What hangs further down flutters on.
+const TAKEN: f32 = 0.05;
+
+/// The two streams the game lights a mesh by, see `shade`: where they are after `points`, and what was in them.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub at: usize,
+    pub words: Vec<u32>,
+    /// Of the slopes, which not every mesh has: where, and all bytes.
+    pub slopes: Option<(usize, Vec<u8>)>,
 }
 
 /// Level 0 of a drawable, all its meshes together, and the parts of every level.
@@ -134,7 +153,33 @@ fn faces(b: &[u8], points: usize) -> Option<Vec<[u32; 3]>> {
     Some(out)
 }
 
+impl Look {
+    fn read(g: &Geometry, all: &[u8]) -> Option<Look> {
+        let s = g.streams.iter().find(|s| s.slot == shade::SLOT).filter(|s| s.format == shade::FORMAT && s.size == 4)?;
+        let slopes = g.streams.iter().find(|s| s.slot == 33);
+        let slopes = match slopes {
+            None => None,
+            Some(s) if s.size == 16 && s.format == 2 || s.size == 8 && s.format == 10 => Some((s.at as usize, stream(g, all, 33)?.0)),
+            Some(_) => return None,
+        };
+        Some(Look { at: s.at as usize, words: u32s(&stream(g, all, shade::SLOT)?.0).collect(), slopes })
+    }
+}
+
 impl Part {
+    /// Takes the upper points from the game's sheet, to be moved by their bones and by us. `at`: its points as made.
+    fn take(&mut self, at: &[V3]) {
+        let mine: Vec<bool> = self.loose.iter().zip(at).map(|(l, p)| *l && p.z > TAKEN).collect();
+        let Some(s) = self.at.streams.iter().find(|s| s.slot == 20 && s.size == 16 && mine.contains(&true)) else { return };
+        let Some(own) = bytes(self.at.points + s.at as usize, 16 * self.at.count) else { return };
+        let mut ours = own.clone();
+        for (b, _) in ours.chunks_exact_mut(16).zip(&mine).filter(|m| *m.1) {
+            b.chunks_exact_mut(4).for_each(|w| (w[1], w[2], w[3]) = (w[1] & 0xF, 0, 0));
+        }
+        self.loose.iter_mut().zip(&mine).for_each(|(l, m)| *l &= !m);
+        self.taken = Some((s.at as usize, own, ours));
+    }
+
     /// What the game has from `BOX` on: its box and its points.
     pub fn as_was(&self) -> Vec<u64> {
         [&self.header[1], self.own.as_slice()].concat()
@@ -178,7 +223,7 @@ impl Part {
             _ => vec![false; g.count],
         };
         let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
-        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0 }, at))
+        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0, look: Look::read(g, all), taken: None }, at))
     }
 }
 
@@ -379,7 +424,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         }
         let is = if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
         shape.cups = is == Is::Skin && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
-        crate::bridge::note(&shape.drawables, shape.across);
+        crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {
@@ -392,9 +437,12 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.parts.extend(s.parts);
             shape.places.extend(s.places);
         }
+        if shape.across == Some(true) || shape.cups {
+            shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at));
+        }
         out.said.push(format!(
-            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game{}",
-            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, match shape.across { Some(a) => if a { ", across the gap" } else { ", not across the gap" }, None => "" },
+            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game, {} of these taken{}",
+            f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, loose - shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count(), match shape.across { Some(a) => if a { ", across the gap" } else { ", not across the gap" }, None => "" },
         ));
         match is {
             Is::Cloth => out.cloth.push(shape),

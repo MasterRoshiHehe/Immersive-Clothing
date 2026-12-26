@@ -8,12 +8,16 @@ use ogc::contact::Body;
 use ogc::math::V3;
 use rayon::prelude::*;
 
+use crate::tent::numbered;
+
 /// As made, a point lies on the skin when it is closer than this and no deeper under it than that.
 const NEAR: f32 = 0.018;
 const UNDER: f32 = 0.008;
 /// Least height over the skin that is kept: the near mesh of the skin is not quite the one worked with. What was made up to
 /// twice as high is a little higher than that, so that a thin strap keeps its two sides apart.
 const LEAST: f32 = 0.0025;
+/// The inside of a cup lies this much closer, or it would show in front of the outside.
+const INSIDE: f32 = 0.0012;
 /// A point this much lower than it was made goes all the way to its place.
 const SOFT: f32 = 0.004;
 /// The skin is looked for so far around a point.
@@ -32,7 +36,8 @@ pub struct Cups {
     /// Of the skin's points: those of the body around the top, and those of the top.
     low: Vec<u32>,
     up: Vec<u32>,
-    tris: Vec<[u32; 3]>,
+    /// The faces of the top, and how far each is to be clear of the skin.
+    tris: Vec<([u32; 3], f32)>,
     /// The points next to each one.
     ring: Vec<Vec<u32>>,
     skin: Body,
@@ -51,12 +56,6 @@ fn sum(of: &[V3], (t, w): (&[u32; 3], &[f32; 3])) -> V3 {
     of[t[0] as usize] * w[0] + of[t[1] as usize] * w[1] + of[t[2] as usize] * w[2]
 }
 
-fn numbered(tris: impl Iterator<Item = [u32; 3]>) -> (Vec<u32>, Vec<[u32; 3]>) {
-    let (mut points, mut number) = (Vec::new(), HashMap::new());
-    let tris = tris.map(|t| t.map(|v| *number.entry(v).or_insert_with(|| { points.push(v); points.len() as u32 - 1 }))).collect();
-    (points, tris)
-}
-
 impl Cups {
     /// `made`: all the skin as made. `body` and `top`: the faces of her trunk and of the top.
     pub fn new(made: &[V3], body: &[[u32; 3]], top: &[[u32; 3]]) -> Option<Cups> {
@@ -71,11 +70,18 @@ impl Cups {
             return None;
         }
         let skin = Body::new(low.len(), &faces, &at(&low));
-        let over: Vec<_> = own.par_iter().map(|p| {
+        // Which points and faces are only seen from inside.
+        let within: Vec<bool> = tris.par_iter().map(|t| {
+            let [a, b, c] = t.map(|v| own[v as usize]);
+            skin.nearest((a + b + c) / 3.0, REACH).is_some_and(|n| (b - a).cross(c - a).dot(n.1) < 0.0)
+        }).collect();
+        let mut inside = vec![true; own.len()];
+        tris.iter().zip(&within).filter(|t| !t.1).for_each(|(t, _)| t.iter().for_each(|v| inside[*v as usize] = false));
+        let over: Vec<_> = own.par_iter().zip(&inside).map(|(p, inside)| {
             let (t, w) = skin.on(*p, NEAR)?;
             let h = (*p - sum(&skin.pos, (&t, &w))).dot(sum(&skin.vert_n, (&t, &w)).normalized());
             let least = |h: f32| if h < 2.0 * LEAST { LEAST + h * h / (4.0 * LEAST) } else { h };
-            (h > -UNDER).then_some((t, w, least(h.max(0.0))))
+            (h > -UNDER).then_some((t, w, least(h.max(0.0)) - if *inside { INSIDE } else { 0.0 }))
         }).collect();
         let mut ring = vec![Vec::new(); up.len()];
         for t in &tris {
@@ -85,7 +91,7 @@ impl Cups {
                 }
             }
         }
-        let tris = tris.into_iter().filter(|t| t.iter().all(|v| over[*v as usize].is_some())).collect();
+        let tris = tris.into_iter().zip(within).filter(|t| t.0.iter().all(|v| over[*v as usize].is_some())).map(|(t, within)| (t, if within { CLEAR - INSIDE } else { CLEAR })).collect();
         let size = over.iter().map(|o| o.map_or(1.0, |o| size(&skin.pos, &o.0))).collect();
         Some(Cups { low, up, tris, ring, skin, over, size })
     }
@@ -120,15 +126,15 @@ impl Cups {
         }
         // Between the points the skin can still be in front of a face.
         for _ in 0..ROUNDS {
-            let out: Vec<(usize, f32, V3)> = self.tris.par_iter().enumerate().with_min_len(64).filter(|t| t.1.iter().any(|v| close[*v as usize])).filter_map(|(k, t)| {
+            let out: Vec<(usize, f32, V3)> = self.tris.par_iter().enumerate().with_min_len(64).filter(|t| t.1.0.iter().any(|v| close[*v as usize])).filter_map(|(k, (t, clear))| {
                 let (h, n) = height((p[t[0] as usize] + p[t[1] as usize] + p[t[2] as usize]) / 3.0, 0.03)?;
-                (h < CLEAR).then_some((k, CLEAR - h, n))
+                (h < *clear).then_some((k, clear - h, n))
             }).collect();
             // Once more only where something moved.
             close.fill(false);
             let mut by = HashMap::<u32, (f32, V3)>::new();
             for (k, h, n) in out {
-                for v in self.tris[k] {
+                for v in self.tris[k].0 {
                     let b = by.entry(v).or_insert((0.0, V3::ZERO));
                     *b = (b.0.max(h), b.1 + n);
                 }

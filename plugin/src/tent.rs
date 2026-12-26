@@ -43,6 +43,8 @@ const SOFT: f32 = 0.008;
 /// A point this far behind the foremost cloth around it is not in front in this pose, such as a hem below a breast that hangs
 /// over it: it stays. A nearer one goes, and in between a part of the way.
 const COVERED: [f32; 2] = [0.006, 0.018];
+/// So far over the lowest point of a neckline its sides still hang on the line, less and less.
+const OVER: f32 = 0.05;
 /// No point goes further.
 const FARTHEST: f32 = 0.16;
 
@@ -82,6 +84,45 @@ fn y_of(j: usize) -> f32 {
 /// To her left, up, forward.
 fn seen(p: V3) -> V3 {
     V3 { x: p.x, y: p.z, z: -p.y }
+}
+
+pub fn numbered(tris: impl Iterator<Item = [u32; 3]>) -> (Vec<u32>, Vec<[u32; 3]>) {
+    let (mut points, mut number) = (Vec::new(), std::collections::HashMap::new());
+    let tris = tris.map(|t| t.map(|v| *number.entry(v).or_insert_with(|| { points.push(v); points.len() as u32 - 1 }))).collect();
+    (points, tris)
+}
+
+/// By row, how much of the gap between the breasts a garment covers: all of it where it has cloth there as made, and over the
+/// neckline less and less.
+pub fn covers_gap(made: &[V3], tris: &[[u32; 3]]) -> Vec<f32> {
+    let z = front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris);
+    let mut left = 0.0f32;
+    (0..H).map(|j| {
+        let closed = (0..W).any(|i| x_of(i).abs() < MIDDLE && z[j * W + i].is_finite());
+        left = if closed { 1.0 } else { (left - CELL / OVER).max(0.0) };
+        left
+    }).collect()
+}
+
+/// Whether there is cloth between the breasts at all, so that it could be drawn straight.
+pub fn between(made: &[V3], tris: &[[u32; 3]]) -> bool {
+    let z = front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris);
+    let up = BREASTS[1];
+    (0..H).filter(|j| (up[0]..up[1]).contains(&y_of(*j)) && (0..W).any(|i| x_of(i).abs() < MIDDLE && z[j * W + i].is_finite())).count() >= ROWS
+}
+
+/// Brings the skin (`p`, in a pose) forward to the straight line from breast to breast, by row as far as `across` says.
+pub fn fill_gap(chest: &Aff, across: &[f32], p: &mut [V3], tris: &[[u32; 3]]) {
+    let Some(back) = chest.inverse() else { return };
+    let at: Vec<V3> = p.iter().map(|p| seen(back.point(*p))).collect();
+    let Some(line) = Line::new(&at, tris) else { return };
+    for (p, at) in p.iter_mut().zip(&at) {
+        let (j, b) = Line::row(at.y);
+        let by = line.gap(*at) * (across[j] * (1.0 - b) + across[j + 1] * b);
+        if by > 0.0 && by.is_finite() && at.z > 0.0 {
+            *p = *p + chest.way(V3 { x: 0.0, y: -by, z: 0.0 });
+        }
+    }
 }
 
 /// Whether a garment runs across the gap between the breasts, by its shape as made alone. `None`: it doesn't cover them.
@@ -390,6 +431,13 @@ impl Line {
         let (i, a) = (x as usize, x.fract());
         let on = |j: usize| self.to[j * W + i] * (1.0 - a) + self.to[j * W + i + 1] * a;
         on(j) * (1.0 - b) + on(j + 1) * b
+    }
+
+    /// How far behind the line a point between the breasts is.
+    fn gap(&self, p: V3) -> f32 {
+        let (j, b) = Line::row(p.y);
+        let [l, r] = [0, 1].map(|k| self.crest[k][j] * (1.0 - b) + self.crest[k][j + 1] * b);
+        if p.x > l && p.x < r && p.y > LOW { (self.at(p.x, p.y) - p.z).max(0.0) } else { 0.0 }
     }
 
     /// How far a point at `p` comes forward to it.

@@ -38,8 +38,8 @@ pub fn note(drawables: &[usize], across: Option<bool>) {
     drawables.iter().for_each(|d| { all.insert(*d, across.map_or(-1, i32::from)); });
 }
 
-/// For the menu: 1 when the rule gives this piece the bridge, 0 when not, -1 when it was not looked at or doesn't cover the
-/// breasts. The user's choice is not in it.
+/// For the menu: 1 when the rule gives this piece the bridge, 0 when not, -1 when it was not looked at, doesn't cover the
+/// breasts or has no cloth between them. The user's choice is not in it.
 #[unsafe(no_mangle)]
 pub extern "system" fn ogc_cloth_bridge(drawable: u64) -> i32 {
     RULE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.get(&(drawable as usize)).copied()).unwrap_or(-1)

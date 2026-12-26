@@ -201,6 +201,11 @@ impl Rest {
         }
         None
     }
+
+    /// Whether a bone is one of these or hangs on such, by way of others too.
+    pub fn below(&self, name: u32, of: &[u32]) -> bool {
+        std::iter::successors(Some(name), |n| self.0.get(n)?.parent).take(64).any(|n| of.contains(&n))
+    }
 }
 
 /// How a person's skeleton is laid out (as in VICBBE's `jiggle.rs`, GPL-3).

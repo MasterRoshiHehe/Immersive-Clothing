@@ -109,6 +109,11 @@ impl Firm {
         self.stays.iter().enumerate().filter(|s| *s.1).for_each(|(v, _)| x[v] = own[v]);
     }
 
+    /// The points the game moves by itself.
+    pub fn stay_put(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stays.iter().enumerate().filter(|s| *s.1).map(|s| s.0)
+    }
+
     /// Its points.
     pub fn points(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.ring.start.len() - 1).filter(|v| !self.ring.get(*v).is_empty())
