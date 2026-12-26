@@ -338,6 +338,9 @@ pub fn bra() -> Vec<u32> {
     BRA.iter().flat_map(|n| ["L", "R"].map(|s| joaat(&format!("GM_BRA_{s}_{n}")))).collect()
 }
 
+/// The stream of a mesh that only skin has.
+const SKIN_ONLY: u8 = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Is {
     Skin,
@@ -391,8 +394,16 @@ pub fn find(pieces: &[Piece]) -> Vec<Found> {
     out
 }
 
+/// Whether these are a part of her body: only skin has this stream, which says how it takes on colour. No garment has it.
+fn hers(models: &[Model]) -> bool {
+    let mut all = models.iter().flat_map(|m| &m.geometries).peekable();
+    all.peek().is_some() && all.all(|g| g.streams.iter().any(|s| s.slot == SKIN_ONLY))
+}
+
 /// `on_person`: the bones of the person's own skeleton. Of each piece the middle drawable is the one worked with: the near
 /// one has two to three times the points for the same shape. The others follow it.
+///
+/// What belongs to her body is only ever something to stay off, whatever it looks like: it is never moved.
 pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     let body: Vec<u32> = BODY.iter().map(|n| joaat(&format!("BM_{n}"))).collect();
     let bra = bra();
@@ -408,7 +419,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         // Clothing bones are the ones a garment brings along that the person does not have.
         let brought = |n: u32| !on_person.contains_key(&n) && !bra.contains(&n);
         let (cloth, skin) = (shape.share(brought), shape.share(|n| body.contains(&n) || bra.contains(&n)));
-        let is = if cloth >= CLOTH { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
+        let hers = group.iter().all(|f| hers(&f.models));
+        let is = if cloth >= CLOTH && !hers { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
         // Her own trunk is closed too. It ends in hands and has no legs, which no suit does.
         let of = |names: Vec<String>| -> Vec<bool> { let all: Vec<u32> = names.iter().map(|n| joaat(n)).collect(); shape.names.iter().map(|n| all.contains(n)).collect() };
         let hand = of(["L", "R"].iter().flat_map(|s| (0..5).flat_map(move |f| (0..4).map(move |k| format!("SKEL_{s}_Finger{f}{k}")))).collect());
@@ -419,11 +431,11 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         shape.trunk = hands && !legs;
         shape.drawables = group.iter().map(|f| f.at).collect();
         let over = |p: &V3| p.y < -0.06 && p.x.abs() < 0.15 && (0.15..0.3).contains(&p.z);
-        if !shape.trunk && is != Is::Other || skin > SUIT && !shape.trunk {
+        if !hers && !shape.trunk && (is != Is::Other || skin > SUIT) {
             shape.across = crate::tent::across(&shape.made, &shape.tris);
         }
         let is = if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
-        shape.cups = is == Is::Skin && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
+        shape.cups = !hers && is == Is::Skin && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
         crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
@@ -441,8 +453,9 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at));
         }
         out.said.push(format!(
-            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game, {} of these taken{}",
+            "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game, {} of these taken{}{}",
             f.at, f.word, shape.made.len(), shape.tris.len(), shape.main, shape.parts.len() - shape.main, cloth * 100.0, skin * 100.0, loose - shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count(), match shape.across { Some(a) => if a { ", across the gap" } else { ", not across the gap" }, None => "" },
+            if hers { ", part of her body" } else { "" }
         ));
         match is {
             Is::Cloth => out.cloth.push(shape),
