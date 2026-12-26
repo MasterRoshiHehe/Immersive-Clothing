@@ -95,6 +95,8 @@ pub struct Bone {
 
 /// Skin this near to a tight top as made is under it.
 const UNDER_TOP: f32 = 0.02;
+/// The same for looser cloth.
+const UNDER_CLOTH: f32 = 0.06;
 /// The layer of a garment that counts as skin.
 pub const SUIT: usize = usize::MAX;
 
@@ -497,7 +499,7 @@ impl Scene {
             if !names.contains(&b) && rest.whole(b).is_some() { names.push(b) }
         }
         // The near mesh may hang on bones the one worked with does without.
-        for s in worn.cloth.iter().chain(&worn.skin).filter(|s| s.across.is_some() || s.cups) {
+        for s in worn.cloth.iter().chain(&worn.skin).filter(|s| s.across.is_some() || s.chest) {
             for (b, _) in s.near.iter().flat_map(|n| n.own.as_ref().map_or(&n.hang, |o| &o.1).iter().flatten().filter(|h| h.1 > 0.0).map(|h| (n.names[h.0 as usize], h.1))) {
                 if !names.contains(&b) && rest.whole(b).is_some() { names.push(b) }
             }
@@ -536,8 +538,25 @@ impl Scene {
         }
         let tops = suits.iter().filter(|s| s.1.cups).flat_map(|(at, _, w, _)| w.tris.iter().map(|t| t.map(|v| v + *at as u32)));
         let upper = outermost(&skin_made, &trunk.iter().copied().chain(tops).collect::<Vec<_>>(), &cups);
+        // For what is worn over other garments, those count too, in place of the skin under them: their faces, by layer.
+        let faces: Vec<[u32; 3]> = tris.clone();
+        let over_all = |l: usize| -> Vec<[u32; 3]> {
+            let mut all = upper.clone();
+            for k in 0..l {
+                let mine: Vec<[u32; 3]> = faces.par_iter().filter(|t| cloth.layer[t[0] as usize] as usize == k).filter(|t| {
+                    let [a, b, c] = t.map(|v| made[v as usize]);
+                    made_body.nearest((a + b + c) / 3.0, UNDER_CLOTH).is_some_and(|s| (b - a).cross(c - a).dot(s.1) > 0.0)
+                }).copied().collect();
+                let top = Body::new(n, &mine, &made);
+                let all_made: Vec<V3> = [skin_made.as_slice(), &made].concat();
+                let under: Vec<bool> = all_made.par_iter().map(|p| top.nearest(*p, UNDER_CLOTH).is_some_and(|(q, n, d)| (*p - q).dot(n) < -0.9 * d)).collect();
+                all.retain(|t| !t.iter().all(|v| under[*v as usize]));
+                all.extend(mine.iter().map(|t| t.map(|v| v + skin_made.len() as u32)));
+            }
+            all
+        };
         let mut across = |s: &Shape, range: std::ops::Range<usize>, tris: &[[u32; 3]], laid: &[V3], layer: usize, w: &Welded, of: &mut Vec<_>, targets: &mut Vec<Target>| {
-            let near = s.near.as_ref().filter(|_| s.across.is_some() || s.cups).map(|near| (near, weld(&near.made, &near.tris)));
+            let near = s.near.as_ref().filter(|_| s.across.is_some() || s.chest).map(|near| (near, weld(&near.made, &near.tris)));
             let mut all = follow(s, &names, w, laid, range.start as u32, layer, near.as_ref().map(|n| &n.1));
             if let Some(a) = s.across {
                 of.push((range.clone(), pieces.len()));
@@ -558,8 +577,22 @@ impl Scene {
                 }
                 total += made.len();
                 // Looser cloth is brought out of the skin less often, together with its sharp lines.
-                let guard = known.then(|| Cups::new(&[skin_made.as_slice(), &made].concat(), &sleeved(if layer == SUIT { &trunk } else { &upper }, &[(&made, &own.tris)]), &own.tris.iter().map(|t| t.map(|v| v + skin_made.len() as u32)).collect::<Vec<_>>(), s.cups)).flatten();
-                let (keep, guard) = if s.cups { (guard, None) } else { (None, guard) };
+                let guard = |below: &[&[V3]], faces: &[[u32; 3]], tight: bool| {
+                    let below = below.concat();
+                    Cups::new(&[below.as_slice(), &made].concat(), faces, &own.tris.iter().map(|t| t.map(|v| v + below.len() as u32)).collect::<Vec<_>>(), tight)
+                };
+                let near_arm = |all: &[[u32; 3]]| {
+                    let (skin, cloth): (Vec<_>, Vec<_>) = all.iter().copied().partition(|t| (t[0] as usize) < skin_made.len());
+                    [sleeved(&skin, &[(&made, &own.tris)]), cloth].concat()
+                };
+                let (keep, guard) = if !known { (None, None) } else if s.cups {
+                    (guard(&[&skin_made], &near_arm(&trunk), true), None)
+                } else if layer == SUIT {
+                    (None, guard(&[&skin_made, &all_made[..n]], &near_arm(&trunk), false))
+                } else {
+                    let g = guard(&[&skin_made, &all_made[..n]], &near_arm(&over_all(layer)), false);
+                    (None, if layer == 0 && cups.is_empty() { g } else { g.map(Cups::over_top) })
+                };
                 let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, &near.made, &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
                 let still = stays(s, &own, near.parts.clone());
                 sides.push(if layer == SUIT || !known { Default::default() } else { arms.sides(&made, &own.tris, |v| on_arm(&hang[v]), |v| still.get(v).copied().unwrap_or(false), &bare_trunk, &sheet(layer)) });

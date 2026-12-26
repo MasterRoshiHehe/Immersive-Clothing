@@ -29,6 +29,8 @@ const ACROSS: f32 = 0.7;
 const BELLY: [f32; 2] = [0.11, 0.155];
 const TOP: f32 = 0.45;
 const ROWS: usize = 6;
+/// So many places of the grid two garments must share to be held against each other.
+const BOTH: usize = 20;
 /// Made further behind the garment's own front than this, a point is no part of the front.
 const LINING: f32 = 0.012;
 /// So much of that does not count, and at most so much is kept.
@@ -123,6 +125,14 @@ pub fn fill_gap(chest: &Aff, across: &[f32], p: &mut [V3], tris: &[[u32; 3]]) {
             *p = *p + chest.way(V3 { x: 0.0, y: -by, z: 0.0 });
         }
     }
+}
+
+/// How much further out one garment lies than another at the front of the chest, as made, where both have cloth.
+pub fn further_out(a: (&[V3], &[[u32; 3]]), b: (&[V3], &[[u32; 3]])) -> Option<f32> {
+    let [a, b] = [a, b].map(|(made, tris)| front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris));
+    let mut by: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a - b).filter(|d| d.is_finite()).collect();
+    by.sort_unstable_by(f32::total_cmp);
+    (by.len() >= BOTH).then(|| by[by.len() / 2])
 }
 
 /// Whether a garment runs across the gap between the breasts, by its shape as made alone. `None`: it doesn't cover them.

@@ -66,10 +66,10 @@ const DOWN: f32 = 0.001;
 const HOME: f32 = 0.3;
 /// So many cm2 torn or folded over are too much.
 const SPOILT: f32 = 60.0;
+/// Of a large garment this share of it, or a long coat would be let go for less than a bra.
+const SHARE: f32 = 0.008;
 /// Who went no further than this (0.2 mm, squared) is not looked at again.
 const BARELY: f32 = 4e-8;
-/// Evened out, a garment is not to have so much more of it in the skin, in cm2.
-const DEEPER: f32 = 8.0;
 /// So many times in a row, `ASK` apart, until it counts.
 const LOOKS: u32 = 4;
 /// Seconds after which it is asked again what the user chose.
@@ -155,6 +155,8 @@ pub struct Fine {
     cups: Option<Cups>,
     /// The same of any other, which it does not keep over the skin by itself.
     guard: Option<Cups>,
+    /// More than so many cm2 torn or folded over are too much.
+    most: f32,
     iron: Iron,
     lining: Lining,
     even: Even,
@@ -168,7 +170,8 @@ impl Fine {
         let lining = Lining::new(&made, tris, skin, |v| stays.get(v).copied().unwrap_or(false));
         let even = Even::new(&made, tris, |v| stays.get(v).copied().unwrap_or(false));
         let straps = Straps::new(&made, tris, |v| stays.get(v).copied().unwrap_or(false));
-        Fine { straps, even, iron: Iron::new(&made, tris, Some(skin)), firm: Firm::new(&made, tris, skin, stays).hide(lining.points()), lining, faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups, guard, own: Vec::new() }
+        let area: f32 = tris.iter().map(|t| { let [a, b, c] = t.map(|v| made[v as usize]); (b - a).cross(c - a).norm() * 0.5e4 }).sum();
+        Fine { most: SPOILT.max(SHARE * area), straps, even, iron: Iron::new(&made, tris, Some(skin)), firm: Firm::new(&made, tris, skin, stays).hide(lining.points()), lining, faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups, guard, own: Vec::new() }
     }
 
     pub fn with_own(mut self, mut own: Vec<Own>, tris: &[[u32; 3]]) -> Fine {
@@ -367,6 +370,8 @@ impl Eased {
 struct Drawn {
     now: Vec<V3>,
     to: Vec<V3>,
+    /// Of the near mesh, how far its linings go back, and what that is on the way to.
+    room: [Vec<f32>; 2],
 }
 
 /// When what draws the cloth together is worked out anew. It is the dearest part, and as folds come and go it changes from one
@@ -637,7 +642,7 @@ impl Rig {
                 let a = bend(&s.m, &f.hang);
                 let own = place(&a, &f.made);
                 let x: Vec<V3> = own.iter().zip(&a).zip(&*mine).map(|((o, a), by)| *o + a.way(*by)).collect();
-                t.look(f.firm.spoilt(&own, &x) > SPOILT, first);
+                t.look(f.firm.spoilt(&own, &x) > f.most, first);
             }
             t.go(share);
             if t.share < 1.0 { mine.iter_mut().for_each(|v| *v = *v * t.share) }
@@ -702,12 +707,17 @@ impl Rig {
         last.resize(self.fine.len(), Default::default());
         close.resize_with(self.fine.len(), Eased::default);
         drawn.resize_with(self.fine.len(), Drawn::default);
+        // What looser cloth is kept off: her skin, with the tight tops on it, and the garments under it.
+        let worn: Vec<V3> = if self.fine.iter().any(|f| f.guard.is_some()) {
+            s.dressed.iter().copied().chain(s.hang.iter().zip(&self.made).zip(&*out).map(|((a, p), by)| a.point(*p + *by))).collect()
+        } else { Vec::new() };
         for (i, (((f, [last, to, taut, ironed, even, cleared, clear]), close), drawn)) in self.fine.iter().zip(last).zip(close).zip(drawn).enumerate() {
             let by = |all: &[V3]| f.of.iter().map(|v| at(all, *v)).collect::<Vec<V3>>();
-            if f.tent.is_none() && f.cups.is_none() { let by = by(out); out.extend(by); continue }
+            if f.tent.is_none() && f.cups.is_none() && f.guard.is_none() { let by = by(out); out.extend(by); continue }
             let a = bend(m, &f.hang);
             let own = place(&a, &f.made);
             // Dear to have: once a frame, and only when asked for.
+            let below: &[V3] = if f.cups.is_some() { &s.bare } else { &worn };
             let mut skin = None;
             let mut x: Vec<V3> = by(&plain).iter().zip(&a).zip(&own).map(|((by, a), own)| *own + a.way(*by)).collect();
             // An edge goes down to the skin before the rest is kept over it, or it would end up inside.
@@ -715,17 +725,17 @@ impl Rig {
             x.iter_mut().zip(&down).for_each(|(x, by)| *x = *x + *by);
             if let Some(cups) = &f.cups {
                 let by = close.take(now, dt, || {
-                    let mut all = [s.bare.as_slice(), &x].concat();
-                    cups.keep_low(skin.get_or_insert_with(|| cups.skin(&s.bare)), &mut all, |v| down.get(v - s.bare.len()).is_some_and(|d| d.norm() > PULLED), |v| s.pressed.get(v).copied().unwrap_or(0.0));
-                    self.undo(&a, &x, &all[s.bare.len()..])
+                    let mut all = [below, &x].concat();
+                    cups.keep_low(skin.get_or_insert_with(|| cups.skin(below)), &mut all, |v| down.get(v - below.len()).is_some_and(|d| d.norm() > PULLED), |v| s.pressed.get(v).copied().unwrap_or(0.0));
+                    self.undo(&a, &x, &all[below.len()..])
                 });
                 x.iter_mut().zip(&by).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, by), a)| *x += a.way(*by));
             }
             if let (None, Some(guard), false) = (&f.cups, &f.guard, s.pressed.is_empty()) {
                 let by = close.take(now, dt, || {
-                    let mut all = [s.bare.as_slice(), &x].concat();
-                    guard.press(skin.get_or_insert_with(|| guard.skin(&s.dressed)), &mut all, |v| s.pressed.get(v).copied().unwrap_or(0.0));
-                    self.undo(&a, &x, &all[s.bare.len()..])
+                    let mut all = [below, &x].concat();
+                    guard.press(skin.get_or_insert_with(|| guard.skin(below)), &mut all, |v| s.pressed.get(v).copied().unwrap_or(0.0));
+                    self.undo(&a, &x, &all[below.len()..])
                 });
                 x.iter_mut().zip(&by).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, by), a)| *x += a.way(*by));
             }
@@ -741,7 +751,7 @@ impl Rig {
             if let Some(cups) = &f.cups {
                 if now || cleared.is_empty() {
                     let mut out = x.clone();
-                    cups.clear_drawn(skin.get_or_insert_with(|| cups.skin(&s.bare)), s.bare.len(), &mut out, &from, &own, DRAWN);
+                    cups.clear_drawn(skin.get_or_insert_with(|| cups.skin(below)), below.len(), &mut out, &from, &own, DRAWN);
                     *cleared = self.undo(&a, &x, &out);
                 }
                 go_over(clear, cleared, share);
@@ -755,20 +765,22 @@ impl Rig {
                 let mut from = x.clone();
                 // Nothing before kept the near mesh of looser cloth out of the skin: it only follows the one that was.
                 if let (None, Some(guard)) = (&f.cups, &f.guard) {
-                    guard.clear_all(skin.get_or_insert_with(|| guard.skin(&s.dressed)), s.bare.len(), &mut from, &x, &own, |v| !f.firm.stays(v));
+                    guard.clear_all(skin.get_or_insert_with(|| guard.skin(below)), below.len(), &mut from, &x, &own, |v| !f.firm.stays(v));
                 }
                 // Straps taut, hems and undersides even, and then once more out of the skin.
                 if let Some(cups) = f.cups.as_ref().or(f.guard.as_ref()) {
                     let was = from.clone();
-                    let skin = &*skin.get_or_insert_with(|| cups.skin(if f.cups.is_some() { &s.bare } else { &s.dressed }));
+                    let skin = &*skin.get_or_insert_with(|| cups.skin(below));
                     if let Some(c) = self.chest_at { f.even.out(&f.made, &m[c], &mut from) }
                     let moved: Vec<bool> = from.iter().zip(&was).map(|(a, b)| (*a - *b).norm2() > BARELY).collect();
-                    if moved.contains(&true) { cups.clear_all(skin, s.bare.len(), &mut from, &was, &own, |v| moved[v]) }
+                    if moved.contains(&true) { cups.clear_all(skin, below.len(), &mut from, &was, &own, |v| moved[v]) }
                     f.firm.flat_again(&own, &x, &mut from);
                     // Where skin lies on skin there is no way out for some of it.
-                    let (a, b) = (cups.inside(skin, s.bare.len(), &from, |v| moved[v]), cups.inside(skin, s.bare.len(), &was, |v| moved[v]));
-                    if a > b + DEEPER { from.clone_from(&was) }
+                    cups.give_back(skin, below.len(), &mut from, &was, |v| moved[v]);
+                    let even = from.clone();
                     f.straps.pull(skin, &mut from);
+                    let pulled: Vec<bool> = from.iter().zip(&even).map(|(a, b)| a != b).collect();
+                    if pulled.contains(&true) { cups.give_back(skin, below.len(), &mut from, &even, |v| pulled[v]) }
                     // On a few garments of many pieces it tears more than it evens, and a torn one is shown as the game has it.
                     let torn = f.firm.spoilt(&own, &from);
                     if torn > SPOILT / 3.0 && torn > f.firm.spoilt(&own, &was) { from = was }
@@ -783,11 +795,11 @@ impl Rig {
                 let before = |v: usize, n: V3| Some((from[v] - n * DOWN, n));
                 match f.cups.as_ref().or(f.guard.as_ref()) {
                     Some(cups) => {
-                        let skin = &*skin.get_or_insert_with(|| cups.skin(if f.cups.is_some() { &s.bare } else { &s.dressed }));
+                        let skin = &*skin.get_or_insert_with(|| cups.skin(below));
                         let tight = f.cups.is_some();
                         f.iron.smooth(&own, &mut all, |v, p, n| if tight { cups.below(skin, p) } else { before(v, n) });
                         let moved: Vec<bool> = all.iter().zip(&from).map(|(a, b)| (*a - *b).norm2() > BARELY).collect();
-                        cups.clear_all(skin, s.bare.len(), &mut all, &from, &own, |v| moved[v]);
+                        cups.clear_all(skin, below.len(), &mut all, &from, &own, |v| moved[v]);
                     }
                     None => f.iron.smooth(&own, &mut all, |v, _, n| before(v, n)),
                 }
@@ -800,7 +812,14 @@ impl Rig {
             go_over(even, ironed, share);
             x.iter_mut().zip(&*even).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, d), a)| *x = *x + a.way(*d));
             f.firm.leave(&own, &mut x);
-            f.lining.keep(&mut x);
+            let [room, to] = &mut drawn.room;
+            if let (true, Some(cups)) = (both || now && half == 2, f.cups.as_ref().or(f.guard.as_ref())) {
+                let skin = &*skin.get_or_insert_with(|| cups.skin(below));
+                *to = f.lining.room(&x, |p| cups.off(skin, p));
+                if room.len() != to.len() { room.clone_from(to) }
+            }
+            room.iter_mut().zip(&*to).for_each(|(now, to)| *now += (*to - *now) * share);
+            f.lining.keep(&mut x, room);
             out.extend(x.iter().zip(&own).zip(&a).map(|((x, own), a)| a.undo_way(*x - *own).filter(|d| d.is_finite() && d.norm() < FAR).unwrap_or(V3::ZERO)));
         }
     }

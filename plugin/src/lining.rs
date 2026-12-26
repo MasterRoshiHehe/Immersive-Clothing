@@ -15,6 +15,10 @@ const REACH: f32 = 0.08;
 /// So far behind it stays at least, and over this much more it is taken all the way back.
 const LEAST: f32 = 0.0004;
 const SOFT: f32 = 0.0004;
+/// What it goes behind is this far off the skin at least, or it goes less far.
+const ABOVE: f32 = 0.001;
+/// More room than any lining takes.
+const FREE: f32 = 0.02;
 /// What is behind one thing may be in front of another.
 const ROUNDS: usize = 2;
 
@@ -72,13 +76,26 @@ impl Lining {
         self.0.iter().map(|l| l.0 as usize)
     }
 
-    pub fn keep(&self, x: &mut [V3]) {
+    /// Of each point behind something, how far off the skin that is. Behind it is no more room than this, and none at all where it
+    /// is in the skin itself: she would be bare there. `x`: before `keep`. `deep`: how far off the skin a place is, less than none inside.
+    pub fn room(&self, x: &[V3], deep: impl Fn(V3) -> Option<f32> + Sync) -> Vec<f32> {
+        self.0.par_iter().with_min_len(64).map(|(v, t, w, far)| {
+            let (q, n) = (sum(x, t, w), way(x, t).normalized());
+            if (x[*v as usize] - q).dot(n) + far.min(LEAST) <= 0.0 { return FREE }
+            deep(q).map_or(FREE, |h| h.clamp(0.0, FREE))
+        }).collect()
+    }
+
+    /// `room`: see there, or nothing.
+    pub fn keep(&self, x: &mut [V3], room: &[f32]) {
         for _ in 0..ROUNDS {
-            for (v, t, w, far) in &self.0 {
+            for (k, (v, t, w, far)) in self.0.iter().enumerate() {
                 let (q, n) = (sum(x, t, w), way(x, t).normalized());
+                let room = room.get(k).copied().unwrap_or(FREE);
+                let far = far.min((room * 0.5).max(LEAST));
                 let (p, least) = (x[*v as usize], far.min(LEAST));
-                let share = (((p - q).dot(n) + least) / SOFT).clamp(0.0, 1.0);
-                if share > 0.0 { x[*v as usize] = p + (q - n * *far - p) * share }
+                let share = (((p - q).dot(n) + least) / SOFT).clamp(0.0, 1.0) * (room / ABOVE).min(1.0);
+                if share > 0.0 { x[*v as usize] = p + (q - n * far - p) * share }
             }
         }
     }
@@ -106,10 +123,10 @@ mod tests {
         let lining = Lining::new(&made, &tris, &skin, |_| false);
         assert_eq!(lining.0.len(), N * N);
         let mut x = made.clone();
-        lining.keep(&mut x);
+        lining.keep(&mut x, &[]);
         assert_eq!(x, made);
         x[N * N + 27].y = -0.02;
-        lining.keep(&mut x);
+        lining.keep(&mut x, &[]);
         assert!(x.iter().zip(&made).all(|(a, b)| (*a - *b).norm() < 1e-6), "{:?}", x[N * N + 27]);
         assert!(Lining::new(&made, &tris, &skin, |v| v >= N * N).0.is_empty());
     }

@@ -19,6 +19,8 @@ const CLOTH: f32 = 0.08;
 const SKIN: f32 = 0.2;
 /// A closed suit that also covers hands and legs hangs on those less, but by more than this.
 const SUIT: f32 = 0.1;
+/// As made, a garment this much further out than another at the chest is worn over it.
+const OVER_TOP: f32 = 0.002;
 /// With more points than this in front of the breasts a tight piece is kept over the skin there.
 const CUPS: usize = 50;
 /// More points than this mostly on fingers are hands.
@@ -90,6 +92,8 @@ pub struct Shape {
     pub trunk: bool,
     /// Tight too and lies over the breasts: it is kept over the skin.
     pub cups: bool,
+    /// Some of it lies over the breasts, like an open jacket that is too narrow to cover them.
+    pub chest: bool,
     /// In another size than made: `made` and `hang` as the game has them.
     pub own: Option<crate::size::Own>,
 }
@@ -442,7 +446,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.across = crate::tent::across(&shape.made, &shape.tris);
         }
         let is = if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
-        shape.cups = !hers && is == Is::Skin && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
+        shape.chest = !hers && is != Is::Other && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
+        shape.cups = shape.chest && is == Is::Skin;
         crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
@@ -470,6 +475,14 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             Is::Other => continue,
         }
         out.bones.extend(group.iter().flat_map(|f| f.bones.iter().copied()));
+    }
+    // A vest that hangs on her breasts like a bra does is still no bra when there is another top under it.
+    let chest = |s: &Shape, t: &Shape| crate::tent::further_out((&s.made, &s.tris), (&t.made, &t.tris)).is_some_and(|by| by > OVER_TOP);
+    while let Some(i) = (0..out.skin.len()).find(|i| out.skin[*i].cups && out.cloth.iter().chain(&out.skin).any(|t| t.chest && !std::ptr::eq(t, &out.skin[*i]) && chest(&out.skin[*i], t))) {
+        let mut s = out.skin.remove(i);
+        s.cups = false;
+        out.said.push(format!("the one with {} points lies over another top", s.made.len()));
+        out.cloth.push(s);
     }
     // Over a top vi_body takes an open jacket from the game's sheet. Over bare skin nobody does, and the sheet holds its front to
     // where her breasts were as made. A blazer may be too narrow to count as covering them.

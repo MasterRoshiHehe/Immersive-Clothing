@@ -52,6 +52,10 @@ const WIDE: f32 = 0.00005;
 const ROUND: f32 = 0.006;
 /// There it is to be this much further off: the near mesh of the skin is rounder still.
 const MORE: f32 = 0.0015;
+/// So little deeper in the skin than before is no deeper.
+const SAME: f32 = 0.0003;
+/// Over a tight top a jacket is to be this much further off.
+const OVER_TOP: f32 = 0.004;
 /// And no skin further off than this matters there.
 const NEXT_TO: f32 = 0.012;
 /// How often the faces are looked at.
@@ -74,6 +78,8 @@ pub struct Cups {
     over: Vec<Option<([u32; 3], [f32; 3], f32)>>,
     /// How large that face is as made.
     size: Vec<f32>,
+    /// How much further than else its faces are to be clear.
+    more: f32,
 }
 
 fn size(at: &[V3], t: &[u32; 3]) -> f32 {
@@ -155,7 +161,12 @@ impl Cups {
         }
         let tris = tris.into_iter().zip(within).filter(|t| t.0.iter().all(|v| over[*v as usize].is_some())).map(|(t, within)| (t, if within { CLEAR - INSIDE } else { CLEAR })).collect();
         let size = over.iter().map(|o| o.map_or(1.0, |o| size(&skin.pos, &o.0))).collect();
-        Some(Cups { low, up, tris, ring, skin, over, size })
+        Some(Cups { low, up, tris, ring, skin, over, size, more: 0.0 })
+    }
+
+    /// For what is worn over a tight top: that is seen in more detail than it is reckoned with here.
+    pub fn over_top(self) -> Cups {
+        Cups { more: OVER_TOP, ..self }
     }
 
     /// The faces of the top that are seen from outside, or else those that are only seen from inside.
@@ -175,14 +186,20 @@ impl Cups {
         skin.nearest(p, AROUND / 2.0).map(|(q, n, _)| (q, n, (p - q).dot(n))).filter(|f| f.2 < CLOSE).map(|(q, n, h)| (q + n * h.clamp(LEAST, HIGH), n))
     }
 
+    /// How far a point is off the skin next to it, less than nothing inside.
+    pub fn off(&self, skin: &Body, p: V3) -> Option<f32> {
+        height(skin, p, 0.03).map(|h| h.0)
+    }
+
     /// Between the points the skin can still be in front of a face. `p`: the points of the top. `close`: which may be. `less`: so
     /// much closer than else will do.
     fn clear(&self, skin: &Body, p: &mut [V3], close: &mut [bool], less: f32) {
         for _ in 0..ROUNDS {
             let out: Vec<(usize, f32, V3)> = self.tris.par_iter().enumerate().with_min_len(64).filter(|t| t.1.0.iter().any(|v| close[*v as usize])).filter_map(|(k, (t, clear))| {
+                let (outside, clear) = (*clear == CLEAR, clear + self.more);
                 let mid = height(skin, sum(p, (t, &[1.0 / 3.0; 3])), 0.03)?;
                 // Dear, so only of a wide face on the outside that is close.
-                let wide = *clear == CLEAR && mid.0 < ROUND && size(p, t) > WIDE;
+                let wide = outside && mid.0 < ROUND + self.more && size(p, t) > WIDE;
                 let (h, n) = LOOKS.iter().take(if wide { 3 } else { 0 }).filter_map(|w| height(skin, sum(p, (t, w)), NEXT_TO)).map(|(h, n)| (h - MORE, n)).chain([mid]).min_by(|a, b| a.0.total_cmp(&b.0))?;
                 (h < clear - less).then_some((k, clear - less - h, n))
             }).collect();
@@ -215,13 +232,23 @@ impl Cups {
         self.up.iter().zip(by).for_each(|(v, by)| x[at(v)] = was[at(v)] + by);
     }
 
-    /// How much of the outside of the near mesh lies in the skin at the points for which `at_all` is true, in cm2.
-    pub fn inside(&self, skin: &Body, from: usize, x: &[V3], at_all: impl Fn(usize) -> bool + Sync) -> f32 {
-        let p = |v: &u32| x[self.up[*v as usize] as usize - from];
-        self.tris.par_iter().with_min_len(64).filter(|t| t.1 == CLEAR && t.0.iter().any(|v| at_all(self.up[*v as usize] as usize - from))).filter_map(|(t, _)| {
-            let [a, b, c] = [p(&t[0]), p(&t[1]), p(&t[2])];
-            (height(skin, (a + b + c) / 3.0, 0.03)?.0 < 0.0).then(|| (b - a).cross(c - a).norm() * 0.5e4)
-        }).sum()
+    /// Where the outside of the near mesh came further into the skin on the way from `was` to `x`, it goes back to `was`, and what
+    /// is around it a part of the way.
+    pub fn give_back(&self, skin: &Body, from: usize, x: &mut [V3], was: &[V3], moved: impl Fn(usize) -> bool + Sync) {
+        let at = |v: &u32| self.up[*v as usize] as usize - from;
+        let deep = |x: &[V3], t: &[u32; 3], w: &[f32; 3]| height(skin, x[at(&t[0])] * w[0] + x[at(&t[1])] * w[1] + x[at(&t[2])] * w[2], 0.03).map(|h| h.0);
+        let sunk: Vec<&[u32; 3]> = self.tris.par_iter().with_min_len(64).filter(|t| t.1 == CLEAR && t.0.iter().any(|v| moved(at(v)))).filter_map(|(t, _)| {
+            let [a, b, c] = [0, 1, 2].map(|k| x[at(&t[k])]);
+            let wide = (b - a).cross(c - a).norm() * 0.5 > WIDE;
+            [[1.0 / 3.0; 3]].iter().chain(LOOKS.iter().take(if wide { 3 } else { 0 })).any(|w| deep(x, t, w).is_some_and(|h| h < 0.0 && deep(was, t, w).is_none_or(|o| o > h + SAME))).then_some(t)
+        }).collect();
+        if sunk.is_empty() { return }
+        let mut share = vec![0.0f32; self.up.len()];
+        sunk.iter().for_each(|t| t.iter().for_each(|v| share[*v as usize] = 1.0));
+        for _ in 0..2 {
+            share = self.ring.iter().enumerate().map(|(v, r)| share[v].max(0.5 * r.iter().fold(0.0, |a, o| share[*o as usize].max(a)))).collect();
+        }
+        self.up.iter().zip(share).filter(|s| s.1 > 0.0).for_each(|(v, s)| { let v = *v as usize - from; x[v] = x[v] + (was[v] - x[v]) * s });
     }
 
     /// The near mesh was drawn together from `was` to `x`: what this took into the skin comes out again, no point by more than it

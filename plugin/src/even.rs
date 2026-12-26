@@ -14,6 +14,8 @@ const WIDE: [f32; 2] = [0.17, 0.21];
 const BACK: [f32; 2] = [-0.01, 0.03];
 /// So near under the upper edge nothing, and so far under it all.
 const EDGE: [f32; 2] = [0.015, 0.045];
+/// From where on the points are too far apart for it.
+const COARSE: [f32; 2] = [0.022, 0.035];
 const BIN: f32 = 0.015;
 /// There and back, so that the cloth does not get smaller by it.
 const THERE: f32 = 0.55;
@@ -90,6 +92,9 @@ impl Even {
             let p = made[v];
             let w = step(UP[0], UP[1], p.z) * (1.0 - step(UP[2], UP[3], p.z)) * (1.0 - step(WIDE[0], WIDE[1], p.x.abs())) * (1.0 - step(BACK[0], BACK[1], p.y));
             let w = w * step(EDGE[0], EDGE[1], top_at[bin(p.x)] - p.z);
+            // In a mesh this coarse the next point is on another part of her.
+            let far = ring[v].iter().map(|o| (made[*o as usize] - p).norm()).sum::<f32>() / ring[v].len() as f32;
+            let w = w * (1.0 - step(COARSE[0], COARSE[1], far));
             (w > 0.0).then_some((v as u32, w))
         }).collect();
         Even { ring, points, with }
