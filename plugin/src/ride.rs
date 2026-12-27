@@ -684,7 +684,7 @@ impl Rig {
             let out = &mut out[from..from + n];
             from += n;
             let a = |v: usize| known.get(v).copied().unwrap_or_else(|| { let mut a = Aff::ZERO; hang[v].iter().filter(|h| h.1 > 0.0).for_each(|&(b, w)| a.add(&s.m[b as usize], w)); a });
-            for (v, by) in self.arms.part(sides, &s.m, &s.bare, |v| a(v).point(made[v] + out[v])) {
+            for (v, by) in self.arms.part(sides, &s.m, &s.bare, |v| a(v).point(made[v]), |v| a(v).point(made[v] + out[v])) {
                 if let Some(d) = a(v as usize).undo_way(by).filter(|d| d.is_finite() && d.norm() < FAR) { out[v as usize] += d }
             }
         }

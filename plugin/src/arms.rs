@@ -49,10 +49,24 @@ impl Part {
         let row = |i: usize| self.thick[i.min(ALONG - 1)][j] * (1.0 - g) + self.thick[i.min(ALONG - 1)][(j + 1) % ROUND] * g;
         row(i) * (1.0 - f) + row(i + 1) * f - r
     }
+
+    /// For a place on the other side of this bone than `foot`: which share of the way there leads to the bone.
+    fn across(&self, back: &Aff, foot: V3, x: V3) -> Option<f32> {
+        let off = |q: V3| { let d = back.point(q) - self.from; let t = d.dot(self.axis); (t, d - self.axis * t) };
+        let ((t, there), (_, body)) = (off(x), off(foot));
+        let (a, b) = (there.dot(body), body.dot(body));
+        ((0.0..=self.len).contains(&t) && there.norm() < 2.0 * THICK && a < 0.0).then(|| a / (a - b))
+    }
 }
 
 /// A point that gives way: itself, the skin under it, how far over that it stays, and the points next to it in this list.
 struct Side { v: u32, foot: ([u32; 3], [f32; 3]), over: f32, ring: Vec<u32> }
+
+impl Side {
+    fn under(&self, bare: &[V3]) -> V3 {
+        self.foot.0.iter().zip(self.foot.1).fold(V3::ZERO, |a, (v, w)| a + bare[*v as usize] * w)
+    }
+}
 
 /// For one mesh.
 #[derive(Default)]
@@ -133,8 +147,19 @@ impl Arms {
         Sides(all)
     }
 
-    /// `x`: where the points are, asked for only near an arm; `m`: all bones; `bare`: the skin. Gives the ways to go.
-    pub fn part(&self, sides: &Sides, m: &[Aff], bare: &[V3], x: impl Fn(usize) -> V3) -> Vec<(u32, V3)> {
+    /// Points an arm took along to its far side: `x`, where they are, lies across its bone from the skin they hang over, while
+    /// the game has them, `at`, on the side of that skin, be it in the arm.
+    pub fn beyond(&self, sides: &Sides, m: &[Aff], bare: &[V3], at: &[V3], x: &[V3]) -> Vec<u32> {
+        let arms: Vec<(&Part, Aff)> = self.0.iter().filter_map(|p| Some((p, m[p.bone].inverse()?))).collect();
+        sides.0.par_iter().with_min_len(256).filter(|s| {
+            let foot = s.under(bare);
+            arms.iter().any(|(p, back)| p.across(back, foot, x[s.v as usize]).is_some() && p.across(back, foot, at[s.v as usize]).is_none())
+        }).map(|s| s.v).collect()
+    }
+
+    /// `x`: where the points are, asked for only near an arm; `at`: where the game has them; `m`: all bones; `bare`: the skin. Gives the
+    /// ways to go.
+    pub fn part(&self, sides: &Sides, m: &[Aff], bare: &[V3], at: impl Fn(usize) -> V3, x: impl Fn(usize) -> V3) -> Vec<(u32, V3)> {
         // Most cloth is nowhere near an arm, and this is done in each frame: a ball around each part tells.
         let arms: Vec<(&Part, Aff, V3, f32)> = self.0.iter().filter_map(|p| {
             let far = ((p.len * 0.5).powi(2) + THICK * THICK).sqrt() * m[p.bone].m.iter().map(|c| c.norm()).fold(0.0, f32::max);
@@ -142,7 +167,7 @@ impl Arms {
         }).collect();
         let depth = |p: V3| arms.iter().filter(|a| { let d = p - a.2; d.dot(d) < a.3 }).map(|(a, back, ..)| a.depth(back.point(p))).fold(-1.0, f32::max);
         let way = |s: &Side, p: V3| {
-            let f = s.foot.0.iter().zip(s.foot.1).fold(V3::ZERO, |a, (v, w)| a + bare[*v as usize] * w) - p;
+            let f = s.under(bare) - p;
             let far = f.norm();
             (f * (1.0 / far.max(1e-6)), (far - s.over).max(0.0))
         };
@@ -162,7 +187,13 @@ impl Arms {
         let mut go = vec![0.0f32; sides.0.len()];
         let mut some = Vec::new();
         for (i, s) in sides.0.iter().enumerate() {
-            let by = leave(s, x(s.v as usize), 0.0);
+            let p = x(s.v as usize);
+            // On the far side of an arm it is out of it too, but goes back through it.
+            let back = arms.iter().filter(|a| { let d = p - a.2; d.dot(d) < a.3 }).filter_map(|(a, back, ..)| {
+                let foot = s.under(bare);
+                a.across(back, foot, p).filter(|_| a.across(back, foot, at(s.v as usize)).is_none()).map(|k| (foot - p).norm() * k)
+            }).fold(0.0, f32::max);
+            let by = leave(s, p, back);
             if by > 0.0 { go[i] = by; some.push(i as u32) }
         }
         if some.is_empty() {
@@ -205,11 +236,18 @@ mod tests {
         assert_eq!(sides.0.len(), 3);
         let at = |x: f32| vec![Aff { m: [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)], t: v3(x - 0.5, 0.0, 0.0) }];
         // Its inner side is at 3 cm: the two in it go there, the third is not touched.
-        let by = arms.part(&sides, &at(0.07), &wall, |v| made[v]);
+        let by = arms.part(&sides, &at(0.07), &wall, |v| made[v], |v| made[v]);
         assert!(by.len() == 2 && by.iter().all(|b| (0.02..0.026).contains(&-b.1.x)), "{by:?}");
         // It presses into the wall: cloth stays on that.
-        let by = arms.part(&sides, &at(0.03), &wall, |v| made[v]);
+        let by = arms.part(&sides, &at(0.03), &wall, |v| made[v], |v| made[v]);
         assert!(by.iter().all(|b| (-b.1.x - 0.048).abs() < 1e-4), "{by:?}");
-        assert!(arms.part(&sides, &at(0.3), &wall, |v| made[v]).is_empty());
+        assert!(arms.part(&sides, &at(0.3), &wall, |v| made[v], |v| made[v]).is_empty());
+        // Out on its far side it goes back through the arm.
+        let by = arms.part(&sides, &at(0.07), &wall, |v| made[v], |v| if v == 0 { v3(0.13, 0.0, 0.14) } else { made[v] });
+        assert!(by.iter().any(|b| b.0 == 0 && (0.1..0.108).contains(&-b.1.x)), "{by:?}");
+        // One that an arm at 6 cm took along to its far side is caught, one before it is not, nor one the game has there too.
+        let x = [v3(0.12, 0.0, 0.14), v3(0.02, 0.0, 0.05), made[2]];
+        assert_eq!(arms.beyond(&sides, &at(0.06), &wall, &made, &x), [0]);
+        assert!(arms.beyond(&sides, &at(0.06), &wall, &x, &x).is_empty());
     }
 }

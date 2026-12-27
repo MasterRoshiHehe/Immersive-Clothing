@@ -11,8 +11,8 @@
 
 type V = [f32; 3];
 
-/// Height of the middle of the breasts, and how far above it the upper edge of the smallest size stays.
-const MIDDLE: f32 = 0.247;
+/// Height of the middle of the breasts (where the nipple is), and how far above it the upper edge of the smallest size stays.
+const MIDDLE: f32 = 0.2635;
 const LEAST: f32 = 0.020;
 /// Below here nothing moves, and above here neither.
 const BOTTOM: f32 = 0.205;
@@ -26,24 +26,26 @@ const SMALLEST: f32 = 0.5;
 /// Tops that nothing holds up end below here.
 const NECK: f32 = 0.365;
 /// Angle from straight ahead where cloth begins to stay in place, and where it does so altogether.
-const FRONT: f32 = 0.80;
+const FRONT: f32 = 0.95;
 const SIDE: f32 = 1.48;
+/// From here on what was measured above the breasts is her shoulder, and nothing to lie on.
+const SHOULDER: f32 = 0.85;
 /// What nothing holds up is a band all the way around her: at her sides and her back it goes this share of the way, and from
 /// her sides on it takes this much more of a turn until only its height changes.
 const AROUND: f32 = 0.70;
 const BEHIND: f32 = 0.50;
 /// A lower edge goes up no further than this, and stays this far below the middle. The cloth under it is drawn out over the
 /// second way.
-const RAISED: f32 = 0.030;
+const RAISED: f32 = 0.042;
 const LEAST_BELOW: f32 = 0.022;
 const UNDER_IT: f32 = 0.060;
 /// Angle of the middle of a breast, how far cloth beside it goes towards it at the smallest size, and what it covers to each
 /// side in every size.
-const BREAST: f32 = 0.46;
+const BREAST: f32 = 0.654;
 const NARROWER: f32 = 0.050;
 /// Where cloth ends at the side of a breast, as a bib or a cup does, it goes further, but still covers this far from its middle.
 const OPEN: f32 = 0.080;
-const LEAST_OUT: f32 = 0.27;
+const LEAST_OUT: f32 = 0.20;
 const LEAST_BESIDE: f32 = 0.13;
 /// Cloth that ends there and goes on down begins this much further down to do so, or its end would have a corner under the breast.
 const TAPER: f32 = 0.070;
@@ -52,6 +54,8 @@ const CLOSER: f32 = 0.65;
 const CLOSEST: f32 = 0.75;
 /// Over the last of the way up to `TOP` that fades out.
 const FADES: f32 = 0.050;
+/// Straps lie at least this far off her chest, or as far as made.
+const LIES: f32 = 0.0015;
 /// The same for how far cloth hangs off the skin.
 const NEAR: f32 = 0.045;
 const FAR: f32 = 0.090;
@@ -172,11 +176,11 @@ impl Over {
     const ROWS: usize = 60;
     const PARTS: usize = 12;
     /// Where the breasts are, to each side.
-    const FROM: f32 = 0.18;
-    const TO: f32 = 0.88;
+    const FROM: f32 = 0.30;
+    const TO: f32 = 1.00;
     const ROW: f32 = 0.005;
     /// The row at the middle of the breasts.
-    const MID: usize = 24;
+    const MID: usize = 27;
 
     fn new(points: &[V], faces: &[[u32; 3]]) -> Over {
         let start = MIDDLE - Self::MID as f32 * Self::ROW;
@@ -221,7 +225,7 @@ impl Fit {
     /// smallest.
     pub fn new(points: &[V], faces: &[[u32; 3]], size: f32) -> Fit {
         /// The parts over the middle of a breast, and how far up from there cloth has to stay.
-        const COVERED: [(usize, f32); 3] = [(3, 0.016), (4, 0.019), (5, 0.016)];
+        const COVERED: [(usize, f32); 3] = [(5, 0.016), (6, 0.019), (7, 0.016)];
         if !size.is_finite() || size > 1.0 - 1e-3 {
             return Fit::default();
         }
@@ -233,7 +237,8 @@ impl Fit {
         }
         let edge = MIDDLE + above;
         // Up there is a neckline, and shoulders that hold it.
-        let more = held || edge > NECK;
+        // Thin straps may lie further out than the breasts are looked at.
+        let more = held || edge > NECK || points.iter().any(|p| p[1] < LINE && p[2] > edge + 0.02 && p[2] < TOP);
         let (below, _) = Over::reach(lower.iter().rev());
         // Cloth that goes on down her body has no lower edge here.
         let low = MIDDLE - below;
@@ -288,15 +293,25 @@ impl Fit {
             return p;
         }
         let z = p[2];
+        // What holds the edge up goes with it less and less, and stays as straight as it was made.
+        if z > self.edge && !self.free {
+            let r = (off + chest(turn, self.edge)).max(0.02);
+            let at = [r * turn.sin(), LINE - r * turn.cos(), self.edge];
+            let to = self.moved(at);
+            let less = (TOP - z) / (TOP - self.edge);
+            let q: V = std::array::from_fn(|k| p[k] + (to[k] - at[k]) * less);
+            let (t, r) = polar(q);
+            let least = chest(t, q[2]) + off.min(LIES);
+            let r = if t.abs() < SHOULDER { r.max(least) } else { r };
+            return [r * t.sin(), LINE - r * t.cos(), q[2]];
+        }
         let by = if z < self.low {
             self.up * (z - bottom) / (self.low - bottom).max(1e-6)
         } else if z < self.edge {
             let on = (z - self.low) / (self.edge - self.low);
             self.up * (1.0 - on) - self.down * on
-        } else if self.free {
-            -self.down
         } else {
-            -self.down * (TOP - z) / (TOP - self.edge)
+            -self.down
         };
         let to_z = z + by * share;
         let ends = self.edge.min(TOP - FADES);
@@ -390,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_small_top_ends_lower_and_a_big_one_stays() {
-        for (to, straps) in [(0.30, false), (0.30, true), (0.28, true), (0.36, false)] {
+        for (to, straps) in [(0.32, false), (0.32, true), (0.30, true), (0.37, false)] {
             let (p, f) = top(0.18, to, straps);
             let end = |size: f32| {
                 let fit = Fit::new(&p, &f, size);

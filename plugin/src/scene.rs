@@ -695,7 +695,7 @@ impl Scene {
                 self.sim.x = start;
             }
             self.sim.follow(&place(&hang, &self.rig.made));
-            self.let_go();
+            self.let_go(&m, &skin);
             self.sim.vel.fill(V3::ZERO);
             stats = self.sim.step(Some(&self.body), &p);
             if k == steps {
@@ -707,13 +707,15 @@ impl Scene {
     }
 
     /// A limb that moves through cloth takes it along on the wrong side. Where the game has a point clear of the skin, and
-    /// skin lies between there and where the point is, it goes back at once.
-    fn let_go(&mut self) {
+    /// skin lies between there and where the point is, it goes back at once. So does the side of a top on the far side of an
+    /// arm: where her breast is in her arm, the game has no point clear of it.
+    fn let_go(&mut self, m: &[Aff], skin: &[V3]) {
         let (body, at) = (&self.body, self.sim.target());
-        let back: Vec<u32> = (0..at.len() as u32).into_par_iter().with_min_len(256).filter(|&v| {
+        let mut back: Vec<u32> = (0..at.len() as u32).into_par_iter().with_min_len(256).filter(|&v| {
             let (x, t) = (self.sim.x[v as usize], at[v as usize]);
             (x - t).norm2() > CAUGHT * CAUGHT && body.between(t, x) && body.height(t, 0.05).is_none_or(|h| h > 0.0)
         }).collect();
+        back.extend(self.rig.sides.first().into_iter().flat_map(|s| self.rig.arms.beyond(s, m, skin, at, &self.sim.x)));
         self.let_go += back.len();
         back.iter().for_each(|&v| self.sim.x[v as usize] = self.sim.target()[v as usize]);
     }

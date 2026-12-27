@@ -1,6 +1,6 @@
 //! The meshes a person wears, read from the game's memory: shape as made, faces, and the bones each point hangs on.
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ogc::math::{V3, v3};
@@ -402,9 +402,17 @@ pub fn find(pieces: &[Piece]) -> Vec<Found> {
 }
 
 /// Whether these are a part of her body: only skin has this stream, which says how it takes on colour. No garment has it.
-fn hers(models: &[Model]) -> bool {
-    let mut all = models.iter().flat_map(|m| &m.geometries).peekable();
-    all.peek().is_some() && all.all(|g| g.streams.iter().any(|s| s.slot == SKIN_ONLY))
+/// vi_body changes such a piece while it is worn, and for a moment the stream may be missing: what was hers once stays hers.
+fn hers(group: &[Found]) -> bool {
+    static KNOWN: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+    let all = || group.iter().flat_map(|f| f.models.iter().flat_map(|m| &m.geometries).map(|g| (f.at, g)));
+    let key = |f: &Found| (f.at, f.models.iter().flat_map(|m| &m.geometries).map(|g| g.count).sum());
+    let mut known = KNOWN.lock().unwrap();
+    if all().any(|(_, g)| g.streams.iter().any(|s| s.slot == SKIN_ONLY)) {
+        group.iter().map(key).for_each(|k| if !known.contains(&k) { known.push(k) });
+        return true;
+    }
+    group.iter().any(|f| known.contains(&key(f)))
 }
 
 /// Whether a point as made is in front of the breasts.
@@ -431,7 +439,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         // Clothing bones are the ones a garment brings along that the person does not have.
         let brought = |n: u32| !on_person.contains_key(&n) && !bra.contains(&n);
         let (cloth, skin) = (shape.share(brought), shape.share(|n| body.contains(&n) || bra.contains(&n)));
-        let hers = group.iter().all(|f| hers(&f.models));
+        let hers = hers(group);
         let is = if cloth >= CLOTH && !hers { Is::Cloth } else if skin >= SKIN { Is::Skin } else { Is::Other };
         // Her own trunk is closed too. It ends in hands and has no legs, which no suit does.
         let of = |names: Vec<String>| -> Vec<bool> { let all: Vec<u32> = names.iter().map(|n| joaat(n)).collect(); shape.names.iter().map(|n| all.contains(n)).collect() };
