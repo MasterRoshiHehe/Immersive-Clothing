@@ -3,6 +3,7 @@ pub mod bones;
 pub mod edge;
 pub mod engine;
 pub mod firm;
+pub mod hard;
 pub mod foresee;
 pub mod garment;
 pub mod mark;

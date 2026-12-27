@@ -10,7 +10,7 @@ use ogc::solver::{Params, Sim, Stats};
 use rayon::prelude::*;
 
 use crate::firm::Firm;
-use crate::ride::{Own, looks_of, Fine, Held, Rig, Sheets};
+use crate::ride::{Own, hard_of, looks_of, Fine, Held, Rig, Sheets};
 use crate::arms::{Arms, Sides};
 use crate::bones::{Aff, Rest, Trs, joaat};
 use crate::garment::BOX_WORDS;
@@ -632,10 +632,11 @@ impl Scene {
             if let Some(o) = &s.own { own.extend(own_of(o, &s.made, w, n + at, |b| mine[b as usize])) }
         }
         looks_of(&mut own, &all_made, &all_tris);
+        let hard = hard_of(&own, &made, &all_tris.iter().filter(|t| (t[0] as usize) < n).copied().collect::<Vec<_>>(), |v| held[v]);
         let body = Body::new(skin_made.len(), &outermost(&skin_made, &skin_tris, &cups), &skin_made);
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, cups, edges, pieces, fine, arms, sides, firm, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
+            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, cups, edges, pieces, fine, arms, sides, firm, hard, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }

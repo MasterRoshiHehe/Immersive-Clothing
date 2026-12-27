@@ -179,10 +179,10 @@ impl Edge {
 
     /// Adds the way of each point to `out`. `skin`: all of it in this pose, with what is worn tight on it. `at`: where a point
     /// is. `on`: which garments run straight across the gap.
-    pub fn pull(&self, chest: &Aff, on: &[bool], skin: &[V3], at: impl Fn(usize) -> V3 + Sync, out: &mut [V3]) {
+    pub fn pull(&self, chest: &Aff, on: &[tent::Rule], skin: &[V3], at: impl Fn(usize) -> V3 + Sync, out: &mut [V3]) {
         let mut body = self.skin.clone();
         let mut low: Vec<V3> = self.low.iter().map(|v| skin[*v as usize]).collect();
-        if self.piece.is_some_and(|p| on[p]) {
+        if self.piece.is_some_and(|p| on[p].straight) {
             tent::fill_gap(chest, &self.across, &mut low, &self.tris);
         }
         body.set(&low);

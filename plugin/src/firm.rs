@@ -82,9 +82,9 @@ impl Firm {
     }
 
     /// The game's shape has no folds, so where the cloth has some its points went too different ways: they go more alike.
-    fn unfold(&self, own: &[V3], x: &mut [V3], n: &[V3]) {
+    fn unfold(&self, own: &[V3], x: &mut [V3], n: &[V3], laid: &(impl Fn(usize) -> bool + Sync)) {
         for round in 0..EVENED {
-            let folded: Vec<&[u32; 4]> = self.pairs.par_iter().with_min_len(2048).filter(|p| angle(x, p) < FOLDED && angle(own, p) > FLAT).collect();
+            let folded: Vec<&[u32; 4]> = self.pairs.par_iter().with_min_len(2048).filter(|p| !p.iter().any(|v| laid(*v as usize)) && angle(x, p) < FOLDED && angle(own, p) > FLAT).collect();
             if folded.is_empty() {
                 return;
             }
@@ -123,10 +123,11 @@ impl Firm {
         }
     }
 
-    /// How much of it is torn or folded over against the shape the game gives it, in cm2.
-    pub fn spoilt(&self, own: &[V3], x: &[V3]) -> f32 {
+    /// How much of it is torn or folded over against the shape the game gives it, in cm2. `laid`: see
+    /// `keep`, that is no harm done.
+    pub fn spoilt(&self, own: &[V3], x: &[V3], laid: impl Fn(usize) -> bool) -> f32 {
         let area = |a: usize, b: usize, c: u32| (x[b] - x[a]).cross(x[c as usize] - x[a]).norm() * 0.5e4;
-        self.pairs.iter().zip(&self.long).filter(|(p, _)| !p.iter().any(|v| self.hidden[*v as usize])).map(|(p, made)| {
+        self.pairs.iter().zip(&self.long).filter(|(p, _)| !p.iter().any(|v| self.hidden[*v as usize] || laid(*v as usize))).map(|(p, made)| {
             let [a, b] = [p[0], p[1]].map(|v| v as usize);
             let (len, was) = ((x[a] - x[b]).norm(), (own[a] - own[b]).norm().max(*made));
             if len > TORN * was + 2.0 * SLACK || angle(x, p) < FOLDED && angle(own, p) > FLAT { area(a, b, p[2]).min(area(a, b, p[3])) } else { 0.0 }
@@ -152,8 +153,9 @@ impl Firm {
         self.stays.get(v).copied().unwrap_or(false)
     }
 
-    /// `own`: where the game has the points.
-    pub fn keep(&self, own: &[V3], x: &mut [V3]) {
+    /// `own`: where the game has the points. `laid`: those that were laid out evenly between others: what hangs on them may be
+    /// as long as it is, or a small top would be drawn in between the breasts again and into points at its hems.
+    pub fn keep(&self, own: &[V3], x: &mut [V3], laid: impl Fn(usize) -> bool + Sync) {
         self.leave(own, x);
         if self.edges.par_iter().with_min_len(2048).all(|(e, _)| e.iter().all(|v| (x[*v as usize] - own[*v as usize]).norm2() <= MOVED * MOVED)) {
             return;
@@ -166,11 +168,12 @@ impl Firm {
             t.iter().for_each(|v| n[*v as usize] = n[*v as usize] + f);
         }
         n.iter_mut().for_each(|n| *n = n.normalized());
-        self.unfold(own, x, &n);
+        self.unfold(own, x, &n, &laid);
         let moved = |v: u32| (x[v as usize] - own[v as usize]).norm2() > MOVED * MOVED;
         let edges: Vec<([usize; 2], f32)> = self.edges.par_iter().with_min_len(2048).filter(|(e, _)| moved(e[0]) || moved(e[1])).map(|(e, made)| {
             let e = e.map(|v| v as usize);
-            (e, GIVES * made.max((own[e[0]] - own[e[1]]).norm()) + SLACK)
+            let most = GIVES * made.max((own[e[0]] - own[e[1]]).norm()) + SLACK;
+            (e, if laid(e[0]) || laid(e[1]) { most.max((x[e[0]] - x[e[1]]).norm()) } else { most })
         }).collect();
         if !edges.iter().any(|(e, most)| (x[e[0]] - x[e[1]]).norm2() > most * most) {
             return;
@@ -219,9 +222,9 @@ mod tests {
         let (made, firm) = cloth(Vec::new());
         let mut x = made.clone();
         x[5] = x[5] + v3(0.0, -0.05, 0.0);
-        let before = firm.spoilt(&made, &x);
-        firm.keep(&made, &mut x);
-        assert!(firm.spoilt(&made, &x) < 0.3 * before, "{before} {}", firm.spoilt(&made, &x));
+        let before = firm.spoilt(&made, &x, |_| false);
+        firm.keep(&made, &mut x, |_| false);
+        assert!(firm.spoilt(&made, &x, |_| false) < 0.3 * before, "{before} {}", firm.spoilt(&made, &x, |_| false));
         assert!(x[5].y < -0.005 && x[4].y < -0.002, "{:?} {:?}", x[5], x[4]);
     }
 
@@ -231,9 +234,9 @@ mod tests {
         let (made, firm) = cloth(stays);
         let mut x = made.clone();
         (11..22).chain([60]).for_each(|v| x[v] = x[v] + v3(0.0, 0.025, 0.002));
-        assert!(firm.spoilt(&made, &x) > 1.0);
-        firm.keep(&made, &mut x);
-        assert!(firm.spoilt(&made, &x) < 0.5, "{}", firm.spoilt(&made, &x));
+        assert!(firm.spoilt(&made, &x, |_| false) > 1.0);
+        firm.keep(&made, &mut x, |_| false);
+        assert!(firm.spoilt(&made, &x, |_| false) < 0.5, "{}", firm.spoilt(&made, &x, |_| false));
         assert!((0..11).chain([60]).all(|v| x[v] == made[v]));
     }
 
@@ -243,7 +246,7 @@ mod tests {
         let gone = |by: V3, of: std::ops::Range<usize>| { let mut x = made.clone(); of.for_each(|v| x[v] = x[v] + by); let was = x.clone(); firm.flat_again(&made, &made, &mut x); (was, x) };
         for by in [v3(0.0, 0.025, 0.002), v3(0.0, 0.0, 0.05)] {
             let (was, x) = gone(by, 11..22);
-            assert!(firm.spoilt(&made, &was) > 1.0 && firm.spoilt(&made, &x) < 0.1, "{} {}", firm.spoilt(&made, &was), firm.spoilt(&made, &x));
+            assert!(firm.spoilt(&made, &was, |_| false) > 1.0 && firm.spoilt(&made, &x, |_| false) < 0.1, "{} {}", firm.spoilt(&made, &was, |_| false), firm.spoilt(&made, &x, |_| false));
         }
         let (was, x) = gone(v3(0.0, 0.0, 0.002), 11..22);
         assert_eq!(was, x);
@@ -254,7 +257,7 @@ mod tests {
         let (made, firm) = cloth(Vec::new());
         let gone: Vec<V3> = made.iter().map(|p| *p + v3(0.0, 0.0, 0.05)).collect();
         let mut x = gone.clone();
-        firm.keep(&made, &mut x);
+        firm.keep(&made, &mut x, |_| false);
         assert_eq!(x, gone);
     }
 }
