@@ -52,6 +52,10 @@ const TAPER: f32 = 0.070;
 /// How much closer cloth lies at the smallest size.
 const CLOSER: f32 = 0.65;
 const CLOSEST: f32 = 0.75;
+/// What straps hold goes straight down, not out around the breast: all of it at the upper edge up to this angle, and less
+/// and less over so much more.
+const STRAIGHT: f32 = 0.70;
+const ROUNDS: f32 = 0.60;
 /// Over the last of the way up to `TOP` that fades out.
 const FADES: f32 = 0.050;
 /// Straps lie at least this far off her chest, or as far as made.
@@ -319,9 +323,19 @@ impl Fit {
         let here = ease((z - bottom) / (0.04 + self.taper)) * (1.0 - ease((z - ends) / (TOP - ends)));
         let t = turn.abs();
         let by = if t < BREAST { (std::f32::consts::PI * t / BREAST).sin() } else { -drawn_in(t) };
-        let to_turn = turn + turn.signum() * by * self.narrow * here;
         // Down along her front, as far off it as before or closer.
         let off = if off > 0.0 { off * (1.0 - self.close * here * front) } else { off };
+        // The same angle lies further out where the breast is fuller, and would take the straps along.
+        let straight = if self.free { 0.0 } else { ease((z - MIDDLE) / (self.edge - MIDDLE).max(1e-6)) * (1.0 - ease((t - STRAIGHT) / ROUNDS)) };
+        let round = turn + turn.signum() * by * self.narrow * here;
+        let mut to_turn = round;
+        if straight > 0.0 {
+            let mut there = turn;
+            for _ in 0..6 {
+                there = (p[0] / (off + chest(there, to_z)).max(0.02)).clamp(-1.0, 1.0).asin();
+            }
+            to_turn += (there - round) * straight;
+        }
         // Her body is only known in front.
         let behind = ease((t - SIDE) / BEHIND);
         let r = (off + chest(to_turn, to_z) * (1.0 - behind) + chest(turn, z) * behind).max(0.02);
