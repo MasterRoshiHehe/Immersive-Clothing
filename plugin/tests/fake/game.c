@@ -1,5 +1,6 @@
 /* The fake game: a person that wears real clothing files, laid out in memory as the game lays them out, and the
  * runner's refresh of a point buffer. usage: game.exe seconds (file virtual-size drawable)... */
+#include <math.h>
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +32,9 @@ static int untie(u8 *b, u64 n) { int k = 0; for (u64 o = 0; o + 16 <= n; o += 4)
 static void *skels[2], *people[2]; static int choosing, asked;
 static void *skeleton_of(void *p) { return p == people[1] ? skels[1] : skels[0]; }
 static u8 screen_open(void *at, unsigned short n, unsigned name) { asked++; return at && n && name == 0x4CE02008 && choosing; }
+/* Where a bone is in the world: her pose, turned and moved as she is. */
+static u8 *her_pose; static float her[3];
+static u8 bone_place(void *p, unsigned name, float *to) { int i; (void)p; if (!bone_of(0, name, &i)) return 0; float *t = (float *)(her_pose + (bones_all + 1) * 0x30 + i * 0x30) + 4; to[0] = her[0] + cosf(her[2]) * t[0] - sinf(her[2]) * t[1]; to[1] = her[1] + sinf(her[2]) * t[0] + cosf(her[2]) * t[1]; to[2] = t[2]; return 1; }
 static void hook(u8 *at, void *to) { at[0] = 0x48; at[1] = 0xB8; *(void **)(at + 2) = to; at[10] = 0xFF; at[11] = 0xE0; }
 static void *room(size_t n) { return VirtualAlloc(0, n + 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
 static u8 *load(const char *name, u64 virt) {
@@ -69,7 +73,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < all; i++) ((short *)(pose + all * 0x60 + 0x30))[i] = i;
     /* The figure that shows clothes: a second person with a skeleton of its own, who wears the very same meshes. */
     u64 *figure = person + 512, *skel2 = room(4096); u8 *pose2 = room(all * 0x62 + 0x60); memcpy(pose2, pose, all * 0x62 + 0x60);
-    skels[0] = skel; skels[1] = skel2; people[0] = person; people[1] = figure; hook(base + 0x4E258A0, skeleton_of); hook(base + 0x6E5D0, screen_open);
+    skels[0] = skel; skels[1] = skel2; people[0] = person; people[1] = figure; hook(base + 0x4E258A0, skeleton_of); hook(base + 0xAAA700, bone_place); her_pose = pose; hook(base + 0x6E5D0, screen_open);
     u64 *list = room(4096), *screens = room(4096); int *turns = room(4096); turns[0] = 0x80000001; turns[1] = 0;
     list[0] = (u64)person; ((int *)list)[2] = 4096; ((int *)list)[3] = 2; list[5] = (u64)turns; ((unsigned *)list)[12] = 0x80000000; *(void **)(base + 0x0ABB6918) = list;
     screens[4] = (u64)list; *(short *)(screens + 5) = 1; *(void **)(base + 0x0999ABD8) = screens;
@@ -113,6 +117,8 @@ int main(int argc, char **argv) {
         double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (phone && ms > most_out) most_out = ms; if (ms > 1) slow++;
         /* She falls 2.4 m every 4 s, and climbs up again. */
         { double t = (GetTickCount64() - start) % 4000 / 1e3; *(float *)((u8 *)person + 0x78) = 100 - (t < .7 ? 4.9 * t * t : t < 1.7 ? 2.4 : 2.4 * (4 - t) / 2.3); }
+        /* She runs in a circle of 4 m, 3 m/s, looking where she goes, over the edge of a part of the world. */
+        { double w = .75 * (GetTickCount64() - start) / 1e3; her[0] = 32 * 7 + 4 * cos(w); her[1] = 100 + 4 * sin(w); her[2] = w; float *m = (float *)((u8 *)person + 0x40); short part = her[0] >= 32 * 7 ? 7 : 6; m[0] = cosf(her[2]); m[1] = sinf(her[2]); m[4] = -m[1]; m[5] = m[0]; m[12] = her[0] - 32 * part; m[13] = her[1] - 96; ((short *)m)[30] = part; ((short *)m)[31] = 3; }
         Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;
         if (!untied && !who && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
         if (!switched && GetTickCount64() > off) { switched = 1; int moved = 0; for (int i = 0; i < files; i++) moved += memcmp(file_p[i], mem_p[i], len_p[i]) != 0;

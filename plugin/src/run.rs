@@ -13,6 +13,7 @@ use crate::settings::File;
 use crate::lid::Lids;
 use crate::trial::Trial;
 use crate::wear::{Part, WIDE};
+use crate::world::{Axes, Place};
 
 /// An outfit must stay this long before it is taken on. One that is not there as a whole yet is not understood, or changes once
 /// more: then it is tried again, after twice as long each time, and left alone after so many times.
@@ -214,6 +215,7 @@ pub fn run() -> ! {
     let mut press = Arc::default();
     let (mut phone, mut next_phone, mut asked) = (false, now, false);
     let mut rides = false;
+    let mut axes = (0usize, Axes::default());
     let mut trial: Option<Trial> = None;
     let mut hers = None;
     loop {
@@ -360,7 +362,23 @@ pub fn run() -> ! {
             next_pose = now + BEAT;
             if let Some(all) = crate::bones::Skeleton::read(o.skeleton).and_then(|s| s.now()) {
                 press = crate::press::now(&press);
-                o.engine.pose(all, press.clone(), if rides { None } else { host::height(person) });
+                if axes.0 != o.person { axes = (o.person, Axes::default()) }
+                let place = if rides { None } else { host::place(o.person) };
+                if let Some(p) = place && axes.1.open() {
+                    let ends = ["SKEL_L_Thigh", "SKEL_R_Thigh"].map(crate::bones::joaat);
+                    let own = || {
+                        let s = crate::bones::Skeleton::read(o.skeleton)?;
+                        let [a, b] = ends.map(|n| host::bone(o.skeleton, n).and_then(|b| s.slot(b)).and_then(|b| crate::bones::Skeleton::one(&all, b)).map(|t| t.t));
+                        let d = b? - a?;
+                        Some(d.y.atan2(d.x))
+                    };
+                    if let (Some(world), Some(own)) = (host::from_to(o.person, ends[0], ends[1]), own())
+                        && axes.1.look(world, own, p.turn) {
+                        log.say(&match axes.1.by { Some(by) => format!("her bones are turned by {:.0} degrees against her in the world", by.to_degrees()), None => "how her bones lie in the world is not known: walking and turning are not felt by the clothes".into() });
+                    }
+                }
+                let place = place.zip(axes.1.by).map(|(p, by)| Place { turn: p.turn + by, ..p });
+                o.engine.pose(all, press.clone(), if rides { None } else { host::height(o.person) }, place);
             }
         }
         for (i, q) in o.engine.answer().into_iter().flatten() {
@@ -478,11 +496,12 @@ impl Outfit {
             None => "; skin is pressed, but none of this outfit".into(),
         };
         let sized = if l.sized.0 == 0 { String::new() } else { format!("; {} times in another size, {:.0} ms at most, now {:.2?}", l.sized.0, l.sized.1, l.sized.2) };
+        let went = if l.went.0.norm() < 0.5 && l.went.1 < 0.5 { String::new() } else { format!("; she went at up to {:.1} m/s, {:.1} to her left and {:.1} forward, and turned by {:.0} degrees a second", l.went.0.norm(), -l.went.0.x, l.went.0.y, l.went.1.to_degrees()) };
         let fell = if l.fell.0 < 1.0 { String::new() } else { format!("; she fell at up to {:.1} m/s, a skirt went {:.0}% up{}", l.fell.0, l.fell.1 * 100.0, l.falls.iter().map(|f| format!("\n  a fall: {:.2} s, {:.1} m, {:.1} m/s, hips {:.0}% upright at least, {} cuts, skirt {:.0}% up", f.took, f.far, f.fast, f.upright * 100.0, f.cuts, f.up * 100.0)).collect::<String>()) };
         log.say(&format!(
             "{} updates of {:.1} ms on average, {:.1} at most, taken along to {} poses in {:.2} ms each; {} contacts, {} points on a wrong side, {} at the edge of a box; \
              sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it); \
-             the chest trembles by {:.1} mm as the ribcage has it, {:.1} by all bones, {:.1} as sent in half of the frames, {:.1}, {:.1}, {:.1} in the worst tenth{pressed}{sized}{fell}",
+             the chest trembles by {:.1} mm as the ribcage has it, {:.1} by all bones, {:.1} as sent in half of the frames, {:.1}, {:.1}, {:.1} in the worst tenth{pressed}{sized}{went}{fell}",
             l.updates, l.sum_ms / l.updates.max(1) as f32, l.most_ms, l.rides, l.ride_ms / l.rides.max(1) as f32, l.contacts, l.tangled, l.cut, c.sends, c.points, c.sum / f64::from(c.sends.max(1)), c.most, c.longest.0, c.longest.1, c.longest.2 * 100.0,
             half[0], half[1], half[2], worst[0], worst[1], worst[2],
         ));

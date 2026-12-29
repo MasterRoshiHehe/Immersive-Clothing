@@ -11,6 +11,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 
 use crate::mem::{bytes, pointer, read};
+use crate::world::Place;
 
 /// PE time stamp of the 1.0.2.1 game program, as `getGameVersion` gives it.
 const GAME_BUILD: u32 = 1_794_606_036;
@@ -31,6 +32,9 @@ const MODEL: usize = 0x20;
 const KIND: usize = 0x30;
 const PERSON: u8 = 3;
 const PLACE: usize = 0x70;
+const ITS_X: usize = 0x40;
+/// Where a bone of a person is in the world, as vi_body asks for it (`RVA_GET_ENTITY_BONE_POS`).
+const BONE_PLACE: usize = 0x00AA_A700;
 /// In a model: its key, and the one of Lucia, as VICBBE has them (`MI_KEY64_OFF` and `LUCIA_MODEL_KEY`, GPL-3).
 const KEY: usize = 0x60;
 const LUCIA: u64 = 0x6B13_B6B4_3F95_9856;
@@ -65,6 +69,27 @@ pub fn wait(ms: u32) {
 /// How high a person is in the world. Read as vi_body has it (`ENT_POS_OFF`).
 pub fn height(person: usize) -> Option<f32> {
     read::<f32>(person + PLACE + 8).filter(|z| z.is_finite())
+}
+
+/// Where a person is in the world: x and y in parts of 32 m and what is over, and the way its own x points. As vi_body reads it
+/// (`unpack_world_pos`).
+pub fn place(person: usize) -> Option<Place> {
+    let [x, y, _] = read::<[f32; 3]>(person + PLACE)?;
+    let part = read::<[i16; 2]>(person + PLACE + 12)?;
+    let [ax, ay] = read::<[f32; 2]>(person + ITS_X)?;
+    let p = Place { x: f64::from(x) + 32.0 * f64::from(part[0]), y: f64::from(y) + 32.0 * f64::from(part[1]), turn: ay.atan2(ax) };
+    (p.x.is_finite() && p.y.is_finite() && p.turn.is_finite() && ax.hypot(ay) > 0.3).then_some(p)
+}
+
+/// Script only: which way in the world it is from one bone to another, as an angle. Asks the game itself.
+pub fn from_to(person: usize, a: u32, b: u32) -> Option<f32> {
+    #[repr(align(16))]
+    struct Four([f32; 4]);
+    let f: unsafe extern "system" fn(usize, u32, *mut Four) -> u8 = unsafe { std::mem::transmute(base() + BONE_PLACE) };
+    let at = |bone: u32| { let mut to = Four([0.0; 4]); (unsafe { f(person, bone, &mut to) } != 0 && to.0[..3].iter().all(|v| v.is_finite())).then_some(to.0) };
+    let (a, b) = (at(a)?, at(b)?);
+    let (x, y) = (b[0] - a[0], b[1] - a[1]);
+    (0.03..1.0).contains(&x.hypot(y)).then(|| y.atan2(x))
 }
 
 /// Script only: the state of the phone of the person played, above 0 while it is out. `None` when the game does not say.

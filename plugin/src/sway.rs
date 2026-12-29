@@ -13,6 +13,7 @@ use rayon::prelude::*;
 
 use crate::bones::Aff;
 use crate::lift::{Lift, Up};
+use crate::world::Goes;
 use crate::wear::Shape;
 
 /// How a kind of cloth swings.
@@ -29,13 +30,23 @@ pub struct Kind {
     pub bend: f32,
     /// Whether all of it goes up when she falls, see `lift`.
     pub lifts: bool,
+    /// Whether all below its top swings, also where it lies on her, and by how she goes through the world.
+    pub whole: bool,
 }
 
 /// Stiff denim: a few cm, and quickly still again.
-const JACKET: Kind = Kind { often: 2.0, calm: 0.35, most: 0.045, from: Some(0.32), bend: 1.4, lifts: false };
-/// Light, in pleats.
-const SKIRT: Kind = Kind { often: 1.6, calm: 0.25, most: 0.060, from: None, bend: 1.2, lifts: true };
+const JACKET: Kind = Kind { often: 2.0, calm: 0.35, most: 0.045, from: Some(0.32), bend: 1.4, lifts: false, whole: false };
+/// Woven, in pressed pleats, about 250 g/m2. A sheet that long swings 1.25 times a second by its weight alone, the pleats make it
+/// a little stiffer, and the air it has to push aside stills it within two or three swings.
+const SKIRT: Kind = Kind { often: 1.4, calm: 0.22, most: 0.13, from: None, bend: 1.0, lifts: true, whole: true };
 const BELT: f32 = 0.05;
+/// Of `whole` cloth: how much of its swing along her is left where it lies on her, and how much sooner it swings next to its top
+/// than at the hem, which so comes after.
+const SLIDES: f32 = 0.2;
+const SOONER: f32 = 0.35;
+/// The air she runs through holds it back, by this much at 1 m/s and with the square of that, and no more than this, m.
+const WIND: f32 = 0.0016;
+const BLOWN: f32 = 0.045;
 
 /// Points and faces of the mesh worked with: jacketdenim_fr1_007 and skirtpencil_fr1_008.
 const KNOWN: [([usize; 2], Kind); 2] = [([5220, 5390], JACKET), ([1902, 1781], SKIRT)];
@@ -57,6 +68,8 @@ const WITHIN: f32 = 0.008;
 const ALIKE: f32 = 0.2;
 /// What lies so near to each other goes in by the same, or a lining would come through.
 const TOGETHER: f32 = 0.025;
+/// Of `whole` cloth it is this much: it runs across from one leg to the other and is not drawn in between them.
+const ACROSS: f32 = 0.06;
 /// Faster than this no cloth is taken along, m/s, and a frame longer than this is a pause.
 const FAST: f32 = 4.0;
 const PAUSE: f32 = 0.12;
@@ -84,11 +97,17 @@ pub fn kind(s: &Shape) -> Option<Kind> {
 
 struct Point {
     v: usize,
+    /// How far below where it begins to hang free, m, that as a share of all of it, and which way around her.
+    below: f32,
+    down: f32,
+    around: f32,
     /// How free it is, 0 to 1.
     free: f32,
     /// As made: away from her, and how much room there is to what is under it.
     out: V3,
     room: f32,
+    /// Away from what is nearest to this very point.
+    own: V3,
 }
 
 /// The free cloth of one garment.
@@ -199,13 +218,16 @@ impl Sway {
                 (if d > 1e-4 { (p - q) * (h.signum() / d) } else { n }, (h - OFF).max(0.0))
             })
         }).collect();
+        let (across, middle) = (if kind.whole { ACROSS } else { TOGETHER }, loose.iter().fold(V3::ZERO, |a, v| a + made[*v]) * (1.0 / loose.len().max(1) as f32));
         let points = loose.par_iter().enumerate().filter_map(|(i, &v)| {
             let down = ((from - made[v].z) / (from - low)).clamp(0.0, 1.0);
             let free = down.powf(kind.bend) * soft(1.0 - tied(v));
             if free < 0.01 { return None }
             let (mut out, mut room) = near[i];
-            loose.iter().zip(&near).filter(|(o, _)| (made[**o] - made[v]).norm2() < TOGETHER * TOGETHER).for_each(|(_, n)| { out += n.0; room = room.min(n.1) });
-            Some(Point { v, free, out: out.normalized(), room })
+            let own = out.normalized();
+            loose.iter().zip(&near).filter(|(o, _)| (made[**o] - made[v]).norm2() < across * across).for_each(|(_, n)| { out += n.0; room = room.min(n.1) });
+            if kind.whole { out = V3 { z: 0.0, ..made[v] - middle } }
+            Some(Point { v, below: from - made[v].z, down, around: made[v].x.atan2(-made[v].y), free, out: out.normalized(), room, own })
         }).collect::<Vec<_>>();
         (!points.is_empty()).then_some(Sway { kind, points, hers: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len()) } else { None }, mine })
     }
@@ -286,7 +308,7 @@ impl Sway {
 
 /// One garment's swing: of each point how far it is from where it hangs, how fast that changes, where that was and how fast it went.
 #[derive(Default)]
-pub struct Swing(Vec<[V3; 4]>, Up);
+pub struct Swing(Vec<[V3; 4]>, Up, f32);
 
 /// What a spring makes of a way and a speed in `h` seconds, without any force: exact, so that it never runs away.
 fn spring(k: &Kind, h: f32) -> [f32; 4] {
@@ -302,25 +324,35 @@ impl Swing {
         (self.1.u, self.1.upright)
     }
 
-    /// The same after a cut: only that is kept.
-    pub fn anew(&self) -> Swing {
-        Swing(Vec::new(), self.1)
-    }
-
     /// `hang`: how each point hangs on its bones, `game`: where, `moved`: how far contact has it from there. Adds the ways, as made.
-    pub fn go(&mut self, s: &Sway, hang: &[Aff], game: &[V3], moved: &[V3], dt: f32, out: &mut [V3]) {
+    /// `goes`: how she goes through the world.
+    pub fn go(&mut self, s: &Sway, hang: &[Aff], game: &[V3], moved: &[V3], dt: f32, goes: Goes, out: &mut [V3]) {
         if !is_on() { self.0.clear(); return }
         let new = self.0.len() != s.points.len() || !(1e-4..PAUSE).contains(&dt);
         if new { self.0 = s.points.iter().map(|p| [V3::ZERO, V3::ZERO, game[p.v], V3::ZERO]).collect() }
         let dt = if new { 1.0 } else { dt };
-        let [a, b, c, d] = spring(&s.kind, dt);
+        let all = spring(&s.kind, dt);
+        let whole = s.kind.whole;
+        self.2 = (self.2 + if new { 0.0 } else { dt }) % 60.0;
+        let (time, wind) = (self.2, goes.v.norm());
+        let wind = if whole && wind > 0.1 { goes.v * (-(WIND * wind * wind).min(BLOWN) / wind) } else { V3::ZERO };
+        // She turns, and what is behind her stays there.
+        let (sin, cos) = (-goes.w * dt).sin_cos();
+        let back = |p: V3| V3 { x: cos * p.x - sin * p.y, y: sin * p.x + cos * p.y, z: p.z };
         // As far as her own weight would draw it out, turned from how it was made: she bends, and it hangs down.
         let fall = 9.81 / (s.kind.often * std::f32::consts::TAU).powi(2);
         let ways: Vec<V3> = self.0.par_iter_mut().zip(&s.points).with_min_len(512).map(|(x, p)| {
             let (now, m) = (game[p.v], &hang[p.v]);
             if !new {
                 let mut speed = (now - x[2]) * (1.0 / dt);
-                if speed.norm() > FAST { speed = V3::ZERO; x[3] = V3::ZERO }
+                let cut = speed.norm() > FAST;
+                if cut { speed = V3::ZERO; x[3] = V3::ZERO }
+                if whole {
+                    (x[0], x[1], x[3]) = (back(x[0]), back(x[1]), back(x[3]));
+                    speed += goes.at(now);
+                    if cut { x[3] = speed }
+                }
+                let [a, b, c, d] = if whole { spring(&Kind { often: s.kind.often * (1.0 + SOONER * (1.0 - p.down)), ..s.kind }, dt) } else { all };
                 x[1] -= speed - x[3];
                 (x[0], x[1]) = (x[0] * a + x[1] * b, x[0] * c + x[1] * d);
                 (x[2], x[3]) = (now, speed);
@@ -331,6 +363,20 @@ impl Swing {
             // Contact has used up as much of the room as it moved the cloth. What lies on her is held there: it would slide over
             // her breast and into the rounding.
             let (n, room) = (m.way(p.out).normalized(), (p.room - moved[p.v].norm()).max(0.0));
+            if whole {
+                let way = way + wind * (1.0 + 0.25 * (time * 19.0 + 3.0 * p.around).sin());
+                let mut way = way * (p.free / (1.0 + way.norm2() / (s.kind.most * s.kind.most)).sqrt());
+                // On her it slides less, and goes in no further than there is room. Out it is free.
+                let off = way.dot(n);
+                way = n * off.max(-room) + (way - n * off) * (SLIDES + (1.0 - SLIDES) * soft(room / HANGS));
+                let own = m.way(p.own).normalized();
+                way += own * (-way.dot(own) - room).max(0.0);
+                // It is no longer than it was: what goes to a side comes up.
+                let along = way.dot(down);
+                let aside = (way - down * along).norm().min(0.9 * p.below);
+                way = way - down * (along.max(0.0) + p.below - (p.below * p.below - aside * aside).sqrt());
+                return m.undo_way(way).filter(|w| w.is_finite()).unwrap_or(V3::ZERO);
+            }
             let free = p.free * (LIES + (1.0 - LIES) * soft(room / HANGS));
             let mut way = way * (free / (1.0 + way.norm2() / (s.kind.most * s.kind.most)).sqrt());
             let deep = -way.dot(n) - room;
@@ -362,7 +408,7 @@ mod tests {
         (0..(seconds / dt) as usize).map(|i| {
             let by = move_to(i as f32 * dt);
             let mut out = vec![V3::ZERO; made.len()];
-            w.go(&s, &vec![still(); made.len()], &made.iter().map(|p| *p + by).collect::<Vec<_>>(), &vec![V3::ZERO; made.len()], dt, &mut out);
+            w.go(&s, &vec![still(); made.len()], &made.iter().map(|p| *p + by).collect::<Vec<_>>(), &vec![V3::ZERO; made.len()], dt, Goes::default(), &mut out);
             assert!(out[0].norm() < 0.01 && out[30].norm() <= JACKET.most);
             out[30]
         }).collect()
@@ -395,7 +441,7 @@ mod tests {
         let mut w = Swing::default();
         for (dt, x) in [(0.016, 0.0), (0.016, 0.02), (0.5, 0.3), (0.016, 0.3)] {
             let mut out = vec![V3::ZERO; made.len()];
-            w.go(&s, &vec![still(); made.len()], &made.iter().map(|p| *p + v3(x, 0.0, 0.0)).collect::<Vec<_>>(), &vec![V3::ZERO; made.len()], dt, &mut out);
+            w.go(&s, &vec![still(); made.len()], &made.iter().map(|p| *p + v3(x, 0.0, 0.0)).collect::<Vec<_>>(), &vec![V3::ZERO; made.len()], dt, Goes::default(), &mut out);
             if x == 0.3 { assert!(out[30].norm() < 1e-4) }
         }
     }

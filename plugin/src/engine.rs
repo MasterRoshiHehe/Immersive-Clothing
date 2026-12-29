@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use ogc::math::V3;
 use crate::lift::Falls;
+use crate::world::{Moves, Place};
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
 use crate::foresee::foresee;
 use crate::garment::Piece;
@@ -82,6 +84,8 @@ pub struct Load {
     pub sized: (u32, f32, Vec<f32>),
     /// How fast she fell at most, m/s, and how far up a skirt went, 0 to 1.
     pub fell: (f32, f32),
+    /// Her fastest way through the world, in her own space, and how fast she turned at most.
+    pub went: (V3, f32),
     /// Each fall by itself.
     pub falls: Vec<Fall>,
 }
@@ -107,6 +111,8 @@ struct Desk {
     poses: VecDeque<(Instant, Vec<u8>)>,
     /// How high she was with the newest one, in the world.
     high: Option<f32>,
+    /// And where, and how turned.
+    place: Option<Place>,
     /// How the skin was pressed with the newest one.
     press: Arc<Press>,
     new: bool,
@@ -268,11 +274,11 @@ impl Engine {
     }
 
     /// Leaves a pose. One that was not taken yet is out of date.
-    pub fn pose(&self, all: Vec<u8>, press: Arc<Press>, high: Option<f32>) {
+    pub fn pose(&self, all: Vec<u8>, press: Arc<Press>, high: Option<f32>, place: Option<Place>) {
         let mut d = self.0.desk();
         d.poses.truncate(KNOWN - 1);
         d.poses.push_front((Instant::now(), all));
-        (d.press, d.high) = (press, high);
+        (d.press, d.high, d.place) = (press, high, place);
         (d.new, d.fresh) = (true, true);
         drop(d);
         self.0.bell.notify_all();
@@ -394,8 +400,9 @@ fn ride(s: &Shared) {
     let mut far = 0;
     let mut one: Option<Fall> = None;
     let (mut falls, mut before) = (Falls::default(), None::<Instant>);
+    let mut moves = Moves::default();
     loop {
-        let (all, press, high, (round, held, set)) = {
+        let (all, press, high, place, (round, held, set)) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
@@ -405,7 +412,7 @@ fn ride(s: &Shared) {
                     sources = from.clone();
                 }
                 if !sources.is_empty() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
-                    break (d.poses.clone(), d.press.clone(), d.high, held);
+                    break (d.poses.clone(), d.press.clone(), d.high, d.place, held);
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -422,7 +429,7 @@ fn ride(s: &Shared) {
             (rider, trembling, far) = (Rider::default(), Trembling::default(), 0);
         }
         let since = before.replace(all[0].0).map_or(1.0, |b| (all[0].0 - b).as_secs_f32());
-        rider.fall = falls.next(high, since);
+        (rider.fall, rider.goes) = (falls.next(high, since), moves.next(place, since));
         let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
         let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
@@ -458,6 +465,9 @@ fn ride(s: &Shared) {
         l.trembling.extend(trembles);
         l.pressed = if press.by.is_empty() { Some((0, 0.0)) } else { rig.say(&press) };
         let (up, upright) = rider.up();
+        let g = rider.goes;
+        if g.v.norm() > l.went.0.norm() { l.went.0 = g.v }
+        l.went.1 = l.went.1.max(g.w.abs());
         l.fell = (l.fell.0.max(rider.fall), l.fell.1.max(up));
         if rider.fall > 0.0 {
             let f = one.get_or_insert(Fall { upright: 1.0, cuts: rider.cuts, ..Fall::default() });

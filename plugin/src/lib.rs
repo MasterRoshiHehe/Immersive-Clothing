@@ -32,6 +32,7 @@ pub mod shade;
 pub mod straps;
 pub mod trial;
 pub mod wear;
+pub mod world;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]

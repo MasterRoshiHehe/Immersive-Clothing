@@ -582,6 +582,7 @@ fn main() {
                 let m = p[ribs].matrix().after(&ribs_made);
                 for k in 0..2 { let by = m.point(v3(if k == 0 { -v[0] } else { v[0] }, v[1], v[2])) - m.point(V3::ZERO); p.iter_mut().zip(&along).filter(|x| x.1[k] > 0.0).for_each(|(t, a)| t.t = t.t + by * if a[k] > var("PUSH_ALL", 9.0) { 1.0 } else { a[k] }); }
             }
+            if t == 0.0 && std::env::var("FACES").is_ok() { let m = p[ribs].matrix().after(&ribs_made); eprintln!("FACES {:?}", m.point(v3(0.0, -1.0, 0.0)) - m.point(V3::ZERO)); }
             // GAIT=n: she walks at n steps a second, up and down, from side to side and turning, until STOP seconds; LEAN=deg: bent forward.
             let (gait, stop) = (var("GAIT", 0.0), var("STOP", 1e9));
             if gait > 0.0 || var("LEAN", 0.0) != 0.0 {
@@ -612,6 +613,7 @@ fn main() {
         let mut rider = ogc_cloth::ride::Rider::default();
         // FALL=m: from 6 frames after the first one shown she falls so far and stands again. HOP=m/s: she jumps up instead.
         let mut falls = ogc_cloth::lift::Falls::default();
+        let mut moves = ogc_cloth::world::Moves::default();
         let high = |t: f32| { let t = (t - (var("FROM", 60.0) + 6.0) * dt).max(0.0); let hop = var("HOP", 0.0); if hop > 0.0 { (hop * t - 4.905 * t * t).max(0.0) } else { -(4.905 * t * t).min(var("FALL", 0.0)) } };
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
         let share = |t: f32| if turns { (1.0 - (t * var("WAYS_HZ", 1.8) * std::f32::consts::TAU).cos()) / 2.0 } else if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
@@ -653,6 +655,9 @@ fn main() {
                 let back = var("BACK", 1.0);
                 let k = f - back as i32;
                 let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(when(k) - when(k - i)), bones(&slots, &real(when(k - i))))).collect();
+                // RUNS=m/s: from 6 to 36 frames after the first one shown she goes forward; SPIN=rad/s: and turns.
+                { let at = |t: f32| { let t = (t - (var("FROM", 60.0) + 6.0) * dt).clamp(0.0, 30.0 * dt); let (v, w) = (var("RUNS", 0.0), var("SPIN", 0.0)); ogc_cloth::world::Place { x: 0.0, y: f64::from(v * t), turn: w * t } };
+                  rider.goes = moves.next(Some(at(when(k))), when(k) - when(k - 1)); }
                 rider.fall = falls.next(Some(high(when(k))), when(k) - when(k - 1));
                 rider.ride(&s.rig, held, &ogc_cloth::foresee::foresee(&known, known[1].0.mul_f32(var("RPLUS", 2.0))), &told(when(k)), known[1].0.as_secs_f32())
             } else { let mut m = held.moved.clone(); m.resize(m.len() + s.rig.skin_made.len(), V3::ZERO); m };

@@ -404,6 +404,8 @@ pub struct Rider {
     pose: Vec<Trs>,
     /// How fast she falls, m/s: to be told before each `ride`.
     pub fall: f32,
+    /// How she goes through the world: to be told as well.
+    pub goes: crate::world::Goes,
     /// How often everything began anew because the pose was all another.
     pub cuts: usize,
     /// So many more poses after a cut every mesh gets its points, also the ones for far away.
@@ -518,8 +520,9 @@ impl Rider {
     /// `dt`: seconds since the last frame.
     pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
         if self.last.is_some() && crate::foresee::cut(&self.pose, pose) {
-            // What was on its way in the old pose has no meaning in this one.
-            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, fall: self.fall, cuts: self.cuts + 1, swings: self.swings.iter().map(Swing::anew).collect(), ..Rider::default() };
+            // What was on its way in the old pose has no meaning in this one. The swing sees to that by itself, point by point: a foot
+            // in a run is fast enough to look like a cut, and that is no reason for a skirt to stop.
+            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, fall: self.fall, cuts: self.cuts + 1, goes: self.goes, swings: std::mem::take(&mut self.swings), ..Rider::default() };
         }
         self.pose.clear();
         self.pose.extend_from_slice(pose);
@@ -560,7 +563,7 @@ impl Rider {
         rig.spare(&stand, &self.on, look, dt, &mut self.good, &mut out);
         // Not to be judged by that: cloth between an arm and her side is squeezed.
         rig.aside(&stand, &mut out);
-        rig.sway(&stand, held, (dt, self.fall), &mut self.swings, &mut out);
+        rig.sway(&stand, held, (dt, self.fall, self.goes), &mut self.swings, &mut out);
         let turns = rig.turns(&stand, &out);
         rig.home(&stand, &mut out);
         self.turned = (stand.m, turns);
@@ -678,11 +681,11 @@ impl Rig {
     }
 
     /// Lets go what hangs free, last of all: whatever is worked out before would hold it where it was.
-    fn sway(&self, s: &Stand, held: &Held, (dt, fall): (f32, f32), swings: &mut Vec<Swing>, out: &mut [V3]) {
+    fn sway(&self, s: &Stand, held: &Held, (dt, fall, goes): (f32, f32, crate::world::Goes), swings: &mut Vec<Swing>, out: &mut [V3]) {
         if self.sways.is_empty() { return }
         swings.resize_with(self.sways.len(), Swing::default);
         let mut by = vec![V3::ZERO; self.made.len() + self.skin_made.len()];
-        self.sways.iter().zip(swings.iter_mut()).for_each(|(w, x)| x.go(w, &s.hang, &s.game, &held.moved, dt, &mut by));
+        self.sways.iter().zip(swings.iter_mut()).for_each(|(w, x)| x.go(w, &s.hang, &s.game, &held.moved, dt, goes, &mut by));
         out.iter_mut().zip(&by).for_each(|(o, b)| *o = *o + *b);
         let n = by.len();
         let mut from = n;
