@@ -27,7 +27,7 @@ cost about three times as much.
 | What | Version |
 |---|---|
 | Leonida, Xbox Series version, running on PC through a runtime | **1.0.2.1** |
-| [VISE](https://github.com/letilav0/VISE) | played on **1.0.0** and **1.2.0** |
+| [VISE](https://github.com/letilav0/VISE) | played on **1.0.0**, **1.2.0** and **1.2.1** |
 | [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) | the version named in its release notes. The two share how Top Size works, so don't mix old and new |
 
 ## Install
@@ -43,17 +43,35 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 - Only Lucia's clothes are changed. Jason keeps his as the game has them. After you switch
   away from her, hers are put back in about 8 seconds.
 - Everybody who wears the same piece as she does shows the same change.
-- New in 0.3.11 and tested outside the game only so far: small tops that move in with her, and the fix for clothes that twitch or start over.
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
-- Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. 0.3.11 should fix that, but it is not proven in the game yet.
-- Up to 0.3.11 black spikes could show on her clothes when the camera cut to another view. 0.3.12 should fix that, also not proven in the game yet.
+- Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. That is rarer since 0.3.11, but it still happens.
+- 0.3.15 has not been played together with build 84 of Immersive Bodies yet.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
 
 ## Build
 
 `cargo build --release --target x86_64-pc-windows-gnu` in `plugin`. `cargo test --release` in `ogc` and in `plugin` runs the tests. The scripts that need
 pieces of the game's own files are not included.
+
+## Works together with
+
+- **[Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies)**: They work out together where cloth and skin meet, and how a top in another size fits. Immersive Clothing needs Immersive Bodies. Update both together.
+
+## My other Leonida mods
+
+- [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies): CBBE bodies with physics, soft breasts, muscles that grow and body presets
+- [Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port): a character editor and outfit menu
+- [More Outfit Slots](https://github.com/MasterRoshiHehe/More-Outfit-Slots): more places to save outfits, on the phone
+- [Immersive Keep Outfit](https://github.com/MasterRoshiHehe/Immersive-Keep-Outfit): she keeps her outfit after loading and after missions
+- [Immersive Hair Growth](https://github.com/MasterRoshiHehe/Immersive-Hair-Growth): hair that grows with time
+- [Immersive Gym Training](https://github.com/MasterRoshiHehe/Immersive-Gym-Training): each exercise trains its own muscles
+- [Immersive Needs](https://github.com/MasterRoshiHehe/Immersive-Needs): hunger and thirst
+- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, and a towel afterwards
+- [Immersive Shop Hours](https://github.com/MasterRoshiHehe/Immersive-Shop-Hours): shops close at night
+- [Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel): a MODS tab in the game's own wheel
+- [Immersive Skate](https://github.com/MasterRoshiHehe/Immersive-Skate): Skate 3 skateboarding, with the board as a weapon too
+- [Immersive OStim](https://github.com/MasterRoshiHehe/Immersive-OStimLeonida): OStimGTA with the game's own look and controls (adults only)
 
 ## Credits
 
