@@ -361,6 +361,8 @@ pub enum Is {
 /// Everything worn that matters here.
 #[derive(Clone, Debug, Default)]
 pub struct Worn {
+    /// An open garment over another whose front the game still moves: vi_body takes it from the game soon.
+    pub soon: bool,
     pub skin: Vec<Shape>,
     pub cloth: Vec<Shape>,
     /// Clothing bones as made. They come with the garments.
@@ -498,9 +500,11 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     // where her breasts were as made. A blazer may be too narrow to count as covering them.
     let lies = |s: &Shape| s.across == Some(false) || s.across.is_none() && !s.trunk && s.parts[..s.main].iter().zip(&s.places).flat_map(|(p, at)| p.loose.iter().zip(at)).filter(|(l, p)| **l && over(p)).count() > CUPS;
     let mut chest: Vec<&mut Shape> = out.cloth.iter_mut().filter(|s| s.moves() || lies(s)).chain(out.skin.iter_mut().filter(|s| s.moves())).collect();
+    let soon = chest.len() > 1 && chest.iter().any(|s| lies(s) && s.parts[..s.main].iter().any(|p| p.taken.is_none() && p.loose.iter().any(|l| *l)));
     if let [one] = chest.as_mut_slice() && lies(one) && one.parts.iter().all(|p| p.taken.is_none()) {
         one.parts.iter_mut().zip(&one.places).for_each(|(p, at)| p.take(at));
         if one.parts.iter().any(|p| p.taken.is_some()) { out.said.push("open over bare skin: its front is taken from the game's sheet".into()) }
     }
+    out.soon = soon;
     out
 }

@@ -179,7 +179,7 @@ fn poses(all: &[u8], from: &[Source]) -> Option<Vec<Trs>> {
         .collect()
 }
 
-fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<Read, String>, Vec<String>) {
+fn set_up(worn: &[Piece], skeleton: Skeleton, patient: bool) -> (Result<Read, String>, Vec<String>) {
     let mut said = Vec::new();
     let made = || {
         let own = records(skeleton.data, None).ok_or("the person's bones as made cannot be read")?;
@@ -191,6 +191,7 @@ fn set_up(worn: &[Piece], skeleton: Skeleton) -> (Result<Read, String>, Vec<Stri
             return Err("the person's bones are not laid out as expected".to_owned());
         }
         let mut worn = read_worn(&find(worn), &rest.0);
+        if patient && worn.soon { return Err("its front is still moved by the game".into()) }
         let press = worn.press();
         said.extend(worn.said.iter().cloned());
         for (n, m) in &worn.bones {
@@ -210,12 +211,12 @@ fn guarded(s: &Shared, work: impl FnOnce()) {
 }
 
 impl Engine {
-    pub fn start(worn: Vec<Piece>, skeleton: Skeleton, pool: Arc<rayon::ThreadPool>) -> Engine {
+    pub fn start(worn: Vec<Piece>, skeleton: Skeleton, pool: Arc<rayon::ThreadPool>, patient: bool) -> Engine {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         std::thread::spawn(move || {
             crate::calm();
-            guarded(&s, || pool.install(|| work(&s, &worn, skeleton)));
+            guarded(&s, || pool.install(|| work(&s, &worn, skeleton, patient)));
         });
         Engine(shared)
     }
@@ -258,9 +259,9 @@ impl Engine {
     }
 }
 
-fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
+fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
     let clock = Instant::now();
-    let (made, mut said) = set_up(worn, skeleton);
+    let (made, mut said) = set_up(worn, skeleton, patient);
     let mut sizes = Vec::new();
     let made = made.and_then(|read| {
         sizes = size::all(&read.worn);

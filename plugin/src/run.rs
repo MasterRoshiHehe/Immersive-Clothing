@@ -14,20 +14,23 @@ use crate::lid::Lids;
 use crate::trial::Trial;
 use crate::wear::{Part, WIDE};
 
-/// An outfit must stay this long before it is taken on, and
-const STILL: Duration = Duration::from_millis(1_500);
-/// this long on the figure that shows it while clothes are chosen.
-const SHOWN: Duration = Duration::from_millis(30);
-/// A figure's outfit that was not understood may not have been there as a whole yet: once more, this much later.
-const ONCE_MORE: Duration = Duration::from_millis(1_000);
+/// An outfit must stay this long before it is taken on. One that is not there as a whole yet is not understood, or changes once
+/// more: then it is tried again, after twice as long each time, and left alone after so many times.
+const STILL: Duration = Duration::from_millis(30);
+const TRIES: u32 = 9;
+/// So long an outfit is waited for that vi_body is about to change, see `Worn::soon`.
+const PATIENT: Duration = Duration::from_millis(500);
+/// After a pause.
+const REST: Duration = Duration::from_millis(1_500);
 /// After a change of person, a load or a pause: hands off for this long.
 const QUIET: Duration = Duration::from_secs(8);
 /// A frame longer than this was a pause.
 const PAUSE: Duration = Duration::from_secs(1);
 /// Poses are not given more often than this. A frame without one shows as trembling.
 const BEAT: Duration = Duration::from_millis(7);
-const LOOK: Duration = Duration::from_millis(250);
-const LOOK_SHOWN: Duration = Duration::from_millis(33);
+/// How often to look what is worn, and whether what was taken on still stands.
+const LOOK: Duration = Duration::from_millis(33);
+const CHECK: Duration = Duration::from_millis(250);
 /// Times after an outfit was taken on at which its meshes are shown whole, not only their points. What others changed in
 /// them before the graphics card had a copy, such as the marks vi_body takes out of a jacket, else never gets there.
 const WHOLE: [Duration; 6] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(7), Duration::from_secs(12)];
@@ -148,6 +151,8 @@ struct Outfit {
     /// Bones by name with their slots.
     named: Vec<(u32, usize)>,
     lids: Option<Lids>,
+    /// Since when it is worn, until it was shown for the first time.
+    put_on: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -158,6 +163,11 @@ struct Cost {
     most: f64,
     /// What the longest one did: meshes shown again, meshes written, and the share of its time the thread really ran.
     longest: (u32, u32, f64),
+}
+
+/// How long an outfit must stay the same that was started so many times already.
+fn wait(times: u32) -> Duration {
+    STILL * (1 << times.min(TRIES))
 }
 
 /// Ticks of the clock and those this thread ran. When the second is much less, Windows had something else to do.
@@ -184,14 +194,15 @@ pub fn run() -> ! {
     let mut renderer: Option<Renderer> = None;
     let mut outfit: Option<Outfit> = None;
     let now = Instant::now();
-    let (mut last, mut quiet, mut next_look, mut next_pose, mut report) = (now, now + QUIET, now, now, now + REPORT);
+    let (mut last, mut quiet, mut next_look, mut next_check, mut next_pose, mut report) = (now, now + QUIET, now, now, now, now + REPORT);
     let (mut seen, mut since): (Option<(usize, Vec<Piece>)>, Instant) = (None, now);
     let mut refused: Vec<Vec<Piece>> = Vec::new();
-    let mut tried: Option<Vec<Piece>> = None;
+    let mut tries: Option<(Vec<Piece>, u32)> = None;
     // Meshes that were left with our points in them. If they are still there later, they get their own back first.
     let mut gone: Vec<Lids> = Vec::new();
     let mut left: Vec<Mesh> = Vec::new();
     let mut again = 0;
+    let mut worn_since = now;
     let mut figure: Option<host::Figure> = None;
     let mut key = false;
     let mut pressed = None;
@@ -255,16 +266,17 @@ pub fn run() -> ! {
                 gone.extend(o.lids);
                 left.extend(o.meshes.into_iter().filter(|m| m.ours || m.took || !m.lit.is_empty()));
             }
-            let rest = if swapped || person.is_none() { QUIET } else if paused { STILL } else { Duration::ZERO };
+            let rest = if swapped || person.is_none() { QUIET } else if paused { REST } else { Duration::ZERO };
             (seen, quiet) = (None, quiet.max(now + rest));
             next_look = now;
             continue;
         }
         let Some(person) = person.filter(|_| now >= quiet) else { continue };
-        let still = if figure.is_some() { SHOWN } else { STILL };
 
         if look {
-            next_look = now + if figure.is_some() { LOOK_SHOWN } else { LOOK };
+            next_look = now + LOOK;
+            let check = now >= next_check;
+            if check { next_check = now + CHECK }
             if let Some(new) = file.read(&folder) {
                 log.say(&format!("{new:?}"));
                 settings = new;
@@ -290,7 +302,7 @@ pub fn run() -> ! {
             }
             let on = settings.enabled && lucia;
             let worn = pieces(person);
-            let stands = outfit.as_mut().is_some_and(|o| on && o.worn == worn && o.still(&log));
+            let stands = outfit.as_mut().is_some_and(|o| on && o.worn == worn && if check || o.failed { o.still(&log) } else { true });
             if !stands && let Some(mut o) = outfit.take() {
                 if o.running {
                     o.tell(&log, &mut cost);
@@ -298,7 +310,7 @@ pub fn run() -> ! {
                 renderer.into_iter().for_each(|r| o.meshes.iter_mut().for_each(|m| m.give_back(r)));
                 since = now;
                 again = if o.worn == worn && on { again + 1 } else { 0 };
-                if again >= 6 {
+                if again >= TRIES {
                     log.say("started over too often, this outfit is left as it is");
                     refused.push(worn.clone());
                     again = 0;
@@ -306,14 +318,15 @@ pub fn run() -> ! {
             }
             let look = Some((person, worn)).filter(|w| !w.1.is_empty());
             if look != seen {
-                (seen, since) = (look, now);
+                (seen, since, worn_since) = (look, now, now);
+                if tries.as_ref().is_some_and(|t| seen.as_ref().is_none_or(|s| s.1 != t.0)) { tries = None }
             } else if let Some((_, worn)) = &seen
-                && outfit.is_none() && on && now - since > still && !refused.contains(worn)
+                && outfit.is_none() && on && now.saturating_duration_since(since) > wait(again) && !refused.contains(worn)
                 && let Some(at) = host::skeleton(person)
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {
-                let engine = Engine::start(worn.clone(), s, pool.clone());
-                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), lids: None });
+                let engine = Engine::start(worn.clone(), s, pool.clone(), now - worn_since < PATIENT);
+                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), lids: None, put_on: Some(worn_since) });
             }
         }
 
@@ -322,9 +335,12 @@ pub fn run() -> ! {
             let said = ready.and_then(|mut r| { let (said, lids) = (r.said.join("\n  "), std::mem::take(&mut r.lids)); o.bind(r).map(|()| (said, lids)) });
             match said {
                 Ok((mut said, lids)) => { o.lids = None; if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
-                Err(why) if figure.is_some() && !o.running && tried.as_ref() != Some(&o.worn) => {
-                    log.say(&format!("once more in a moment\n  {why}"));
-                    (tried, since) = (Some(o.worn.clone()), now + ONCE_MORE);
+                Err(why) if !o.running && tries.as_ref().is_none_or(|t| t.0 != o.worn || t.1 < TRIES) => {
+                    let n = tries.take().filter(|t| t.0 == o.worn).map_or(0, |t| t.1);
+                    // What is said is long, and mostly the same each time.
+                    if n == 0 { log.say(&format!("once more in a moment\n  {}", why.lines().last().unwrap_or_default())) }
+                    since = now + wait(n + 1);
+                    tries = Some((o.worn.clone(), n + 1));
                     o.meshes.iter_mut().for_each(|m| m.give_back(renderer));
                     outfit = None;
                     continue;
@@ -394,6 +410,7 @@ pub fn run() -> ! {
                 break;
             }
         }
+        if put > 0 && let Some(from) = o.put_on.take() { log.say(&format!("seen for the first time {:.0} ms after it was put on", from.elapsed().as_secs_f32() * 1e3)) }
         if let Some(from) = begun.filter(|_| whole + put > 0) {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             (cost.sends, cost.sum) = (cost.sends + 1, cost.sum + ms);

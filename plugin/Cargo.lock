@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "ogc-cloth"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "libc",
  "ogc",
