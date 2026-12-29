@@ -8,8 +8,9 @@ use ogc::math::V3;
 use crate::bones::Aff;
 use crate::tent::{CELL, H, LEFT, TRUNK, W, even, fill, front, seen, x_of, y_of};
 
-/// So far to the sides, as made, a half is held by the rest of the jacket, and from there on it is laid anew.
-const HELD: [f32; 2] = [0.175, 0.13];
+/// So far to the sides, as made, a half is held by the rest of the jacket, and toward the middle it is laid anew more and more.
+/// Over a short way what slides to the side piles up in creases beside the breast.
+const HELD: [f32; 2] = [0.175, 0.06];
 /// The same at the shoulders and toward the hips.
 const TOP: [f32; 2] = [0.42, 0.35];
 const LOW: [f32; 2] = [0.0, 0.07];
@@ -20,6 +21,9 @@ const UP: [f32; 2] = [0.13, 0.30];
 const OVER: [f32; 2] = [0.05, 0.16];
 const ROWS: usize = 10;
 const MOSTLY: f32 = 0.6;
+/// Joined somewhere below the first and somewhere above the second there is a hole in the front, such as over the knot of a crop top,
+/// and no open front. One of the two alone is a collar or a buckle.
+const RING: [f32; 2] = [0.21, 0.26];
 /// From where it is furthest forward it goes back by no more than this share of the way down, and toward the middle.
 const FALLS: f32 = 0.7;
 const INWARD: f32 = 0.5;
@@ -101,7 +105,9 @@ pub fn is_open(made: &[V3], tris: &[[u32; 3]]) -> bool {
     let z = front(&made.iter().map(|p| seen(*p)).collect::<Vec<_>>(), tris);
     let rows: Vec<usize> = (0..H).filter(|j| (UP[0]..UP[1]).contains(&y_of(*j))).filter(|j| [-1.0, 1.0].iter().all(|s| (0..W).any(|i| (OVER[0]..OVER[1]).contains(&(x_of(i) * s)) && z[j * W + i].is_finite()))).collect();
     let apart = rows.iter().filter(|j| !(0..W).any(|i| x_of(i).abs() < APART && z[**j * W + i].is_finite())).count();
-    rows.len() >= ROWS && apart as f32 >= MOSTLY * rows.len() as f32
+    let joined: Vec<f32> = (0..H).filter(|j| (0..W).any(|i| x_of(i).abs() < APART && z[*j * W + i].is_finite())).map(y_of).collect();
+    let ring = joined.iter().any(|y| *y < RING[0]) && joined.iter().any(|y| *y > RING[1]);
+    rows.len() >= ROWS && apart as f32 >= MOSTLY * rows.len() as f32 && !ring
 }
 
 /// The way over what is below is measured from here on, at the side of the ribs, which breasts of any size leave as it is.
@@ -221,7 +227,7 @@ mod tests {
         let x = go(&large);
         for (p, was) in x.iter().zip(&made) {
             assert!(p.x * was.x > 0.0 && p.x.abs() > was.x.abs() - 0.004, "never toward the middle: {was:?} {p:?}");
-            if was.x.abs() < 0.12 && (0.08..0.34).contains(&was.z) { assert!(-p.y > her(0.09)(p.x, p.z) - 0.002, "outside her skin: {p:?}") }
+            if was.x.abs() < HELD[1] && (0.08..0.34).contains(&was.z) { assert!(-p.y > her(0.09)(p.x, p.z) - 0.002, "outside her skin: {p:?}") }
         }
         let edge = |x: &[V3]| x.iter().zip(&made).filter(|(_, w)| w.x.abs() < 0.031 && (w.z - 0.22).abs() < 0.03).map(|(p, _)| p.x.abs()).fold(1.0, f32::min);
         assert!(edge(&x) > edge(&made) + 0.02, "it opens over the breasts: {}", edge(&x));

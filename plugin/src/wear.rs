@@ -96,6 +96,8 @@ pub struct Shape {
     pub chest: bool,
     /// In another size than made: `made` and `hang` as the game has them.
     pub own: Option<crate::size::Own>,
+    /// How much each point goes with the skin under it, in a small size. Empty: none does.
+    pub with_her: Vec<f32>,
 }
 
 impl Shape {

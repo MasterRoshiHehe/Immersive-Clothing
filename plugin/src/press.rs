@@ -116,6 +116,23 @@ fn block() -> Option<usize> {
     Some(give()).filter(|&at| crate::mem::plain(at))
 }
 
+/// Whether vi_body moves the mesh whose points are there itself: a small piece that lies on her skin. What is put there from
+/// here it takes for a change by somebody else, and so do we.
+#[cfg(windows)]
+pub fn moves(points: usize) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let ask = unsafe {
+        let module = GetModuleHandleA(c"vi_body.asi".as_ptr().cast());
+        if module.is_null() { None } else { GetProcAddress(module, c"vi_body_moves".as_ptr().cast()) }
+    };
+    ask.is_some_and(|ask| unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "C" fn(u64) -> u32>(ask) }(points as u64) != 0)
+}
+
+#[cfg(unix)]
+pub fn moves(_: usize) -> bool {
+    false
+}
+
 #[cfg(unix)]
 fn block() -> Option<usize> {
     None

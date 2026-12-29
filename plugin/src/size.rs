@@ -12,6 +12,10 @@ use crate::wear::{Shape, Worn};
 
 /// Cloth further off than this is not what lay there.
 const LAY: f32 = 0.015;
+/// Where such a top goes with her breasts: from and to this height, and up to this far round to her sides, softly.
+const WITH_HER: [f32; 6] = [0.06, 0.12, 0.34, 0.41, 0.95, 1.48];
+/// Cloth so far off her does so fully, and from there on less, to not at all.
+const OFF_HER: [f32; 2] = [0.030, 0.070];
 /// Sizes closer than this are the same.
 pub const SAME: f32 = 0.004;
 
@@ -56,17 +60,41 @@ pub fn all(worn: &Worn) -> Vec<f32> {
 /// The pieces of `worn` in these sizes.
 pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
     let mut out = worn.clone();
-    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).filter(|s| *s.1 != 1.0).for_each(|(s, size)| resize(s, *size));
+    if sizes.iter().all(|s| *s == 1.0) { return out }
+    let trunk = worn.skin.iter().find(|s| s.trunk).map(|s| (Body::new(s.made.len(), &s.tris, &s.made), s));
+    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).filter(|s| *s.1 != 1.0).for_each(|(s, size)| resize(s, *size, trunk.as_ref()));
     out
 }
 
-fn resize(s: &mut Shape, size: f32) {
+fn resize(s: &mut Shape, size: f32, her: Option<&(Body, &Shape)>) {
     let fit = Fit::new(&s.made.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>(), &s.tris, size);
     if fit == Fit::default() {
         return;
     }
     s.own = moved(&fit, &mut s.made, &s.tris, &mut s.hang);
     if let Some(n) = &mut s.near { n.own = moved(&fit, &mut n.made, &n.tris, &mut n.hang) }
+    let Some(her) = her else { return };
+    let share = ((1.0 - size) / 0.5).clamp(0.0, 1.0);
+    if s.own.is_some() { s.with_her = goes_with_her(share, &s.made, &mut s.hang, &mut s.names, her) }
+    if let Some(n) = s.near.as_mut().filter(|n| n.own.is_some()) { goes_with_her(share, &n.made, &mut n.hang, &mut n.names, her); }
+}
+
+/// A small top goes where her breasts go: its cloth there hangs on the bones of the skin under it, by `share`. On its
+/// own bones it would stay out in front when they are pushed in, and let them through when they swing. Gives how much each point does.
+fn goes_with_her(share: f32, made: &[V3], hang: &mut Hangs, names: &mut Vec<u32>, (body, skin): &(Body, &Shape)) -> Vec<f32> {
+    let soft = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    let its: Vec<u16> = skin.names.iter().map(|n| names.iter().position(|m| m == n).unwrap_or_else(|| { names.push(*n); names.len() - 1 }) as u16).collect();
+    hang.par_iter_mut().zip(made).with_min_len(64).map(|(h, p)| {
+        let turn = p.x.abs().atan2(-p.y);
+        let here = share * soft(WITH_HER[0], WITH_HER[1], p.z) * (1.0 - soft(WITH_HER[2], WITH_HER[3], p.z)) * (1.0 - soft(WITH_HER[4], WITH_HER[5], turn));
+        if here <= 0.0 { return 0.0 }
+        let Some((t, w)) = body.on(*p, OFF_HER[1]) else { return 0.0 };
+        let there = t.iter().zip(w).fold(V3::ZERO, |a, (v, w)| a + skin.made[*v as usize] * w);
+        let here = here * (1.0 - soft(OFF_HER[0], OFF_HER[1], (there - *p).norm()));
+        let under = mixed(t.map(|v| skin.hang[v as usize]), w).map(|h| if h.1 > 0.0 { (its[h.0 as usize], h.1) } else { (0, 0.0) });
+        *h = mixed([*h, under, *h], [1.0 - here, here, 0.0]);
+        here
+    }).collect()
 }
 
 /// Moves the points, and hangs each on the bones of the cloth that lay where it comes to lie. What it was before, if any moved.
@@ -132,6 +160,25 @@ mod tests {
         let one = |b: u16| { let mut h = [(0, 0.0); 8]; h[0] = (b, 1.0); h };
         let h = mixed([one(3), one(4), one(3)], [0.5, 0.25, 0.25]);
         assert!(h[0].0 == 3 && (h[0].1 - 0.75).abs() < 1e-6 && h[1].0 == 4 && (h[1].1 - 0.25).abs() < 1e-6 && h[2].1 == 0.0);
+    }
+
+    #[test]
+    fn a_close_top_hangs_on_the_bones_of_the_skin_under_it() {
+        let on = |b: u16| { let mut h = [(0, 0.0); 8]; h[0] = (b, 1.0); h };
+        let face = |y: f32| vec![v3(-0.1, y, 0.2), v3(0.1, y, 0.2), v3(0.0, y, 0.3)];
+        let skin = Shape { made: face(-0.2), tris: vec![[0, 1, 2]], hang: vec![on(0); 3], names: vec![77], trunk: true, ..Default::default() };
+        let her = (Body::new(3, &skin.tris, &skin.made), &skin);
+        // One lies 10 mm off her, one 90, and one is on her back.
+        let made = [v3(0.0, -0.21, 0.24), v3(0.0, -0.29, 0.24), v3(0.0, 0.2, 0.24)];
+        let (mut hang, mut names) = (vec![on(0); 3], vec![5]);
+        let much = goes_with_her(1.0, &made, &mut hang, &mut names, &her);
+        assert_eq!(names, [5, 77]);
+        assert!(much[0] > 0.999 && much[1] == 0.0 && much[2] == 0.0, "{much:?}");
+        assert!(hang[0][0].0 == 1 && hang[0][0].1 > 0.999 && hang[1] == on(0) && hang[2] == on(0));
+        // At half the size only half of it goes with her.
+        let (mut hang, mut names) = (vec![on(0); 3], vec![5]);
+        assert!((goes_with_her(0.5, &made, &mut hang, &mut names, &her)[0] - 0.5).abs() < 1e-3);
+        assert!((hang[0][0].1 - 0.5).abs() < 1e-3 && (hang[0][1].1 - 0.5).abs() < 1e-3);
     }
 
     #[test]

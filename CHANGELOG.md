@@ -2,6 +2,7 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.11**: Small tops move in with her body. No creases on open jackets, and a fix for clothes that twitch or start over. Needs Immersive Bodies build 78. Tested outside the game only so far.
 - **0.3.10**: Less skin through tops while she moves. Open jackets lie as wide open as the game made them. Needs Immersive Bodies build 77.
 - **0.3.9**: Only Lucia's clothes are changed. Jason and everybody else keep the clothes the game gives them. Tested outside the game only so far.
 - **0.3.8**: Cloth runs straight between the breasts. Loose tops hang free. Buckles and buttons keep their size.

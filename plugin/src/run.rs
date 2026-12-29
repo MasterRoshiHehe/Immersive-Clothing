@@ -39,6 +39,8 @@ const MARK: i32 = 0x91;
 /// Held down this long it starts the trial of changed faces. (With Shift, as in 0.3.2, it never started in the real game.)
 const TRIAL: Duration = Duration::from_secs(2);
 const REPORT: Duration = Duration::from_secs(60);
+/// vi_body moves only meshes with fewer points than this along with her skin.
+const SMALL: usize = 1000;
 
 /// A mesh of ours in the game, and what we last put there.
 struct Mesh {
@@ -362,6 +364,15 @@ pub fn run() -> ! {
         while let Some(i) = o.order.pop_front().or_else(|| if std::mem::take(&mut one) || t.elapsed().as_secs_f32() * 1e3 < settings.budget { o.later.pop_front() } else { None }) {
             let Some(q) = o.waiting[i].take() else { continue };
             let m = &mut o.meshes[i];
+            // Hers to move: ours is taken out of it once, and then it is left alone.
+            if m.part.at.count < SMALL && crate::press::moves(m.part.at.points) {
+                if m.ours {
+                    log.say(&format!("mesh {i}, {} points, is moved by vi_body, it is left alone", m.part.at.count));
+                    m.give_back(renderer);
+                    m.ours = false;
+                }
+                continue;
+            }
             put += 1;
             cost.points += q.points.len();
             if !m.same() {

@@ -62,6 +62,9 @@ fn var(n: &str, d: f32) -> f32 { std::env::var(n).map_or(d, |v| v.parse().unwrap
 
 type Pose = Vec<Trs>;
 
+/// vi_body's `FOLLOWERS` over the breasts: left, right or both, and how much.
+const FOLLOW: [(&str, usize, f32); 27] = [("GM_BRA_L_Strap01_C", 0, 0.05), ("GM_BRA_L_Breast01_C", 0, 0.61), ("GM_BRA_L_Breast02_C", 0, 0.63), ("GM_BRA_L_Breast02_I", 0, 0.28), ("GM_BRA_L_Breast02_O", 0, 0.44), ("GM_BRA_L_Breast03_C", 0, 0.50), ("GM_BRA_L_Breast03_I", 0, 0.47), ("GM_BRA_L_Breast03_O", 0, 0.46), ("GM_BRA_L_Breast04_C", 0, 0.24), ("GM_BRA_L_Breast04_I", 0, 0.21), ("GM_BRA_R_Strap01_C", 1, 0.05), ("GM_BRA_R_Breast01_C", 1, 0.61), ("GM_BRA_R_Breast02_C", 1, 0.63), ("GM_BRA_R_Breast02_I", 1, 0.28), ("GM_BRA_R_Breast02_O", 1, 0.44), ("GM_BRA_R_Breast03_C", 1, 0.50), ("GM_BRA_R_Breast03_I", 1, 0.47), ("GM_BRA_R_Breast03_O", 1, 0.46), ("GM_BRA_R_Breast04_C", 1, 0.24), ("GM_BRA_R_Breast04_I", 1, 0.21), ("GM_U01_C_Spine4_LF", 0, 0.64), ("GM_U01_C_Spine3_LF", 0, 0.12), ("GM_U01_C_Spine4_RF", 1, 0.64), ("GM_U01_C_Spine3_RF", 1, 0.12), ("GM_U01_C_Spine3_CF", 2, 0.28), ("GM_U01_C_Spine4_CF", 2, 0.62), ("GM_U01_C_Spine5_CF", 2, 0.03)];
+
 /// What is worn, the person's bones as made, the name of every slot, and all poses by slot.
 struct Case { found: Vec<Found>, data: usize, names: Vec<u32>, poses: Vec<Pose>, more: Vec<Found>, sent: HashMap<usize, Vec<V3>> }
 
@@ -557,6 +560,34 @@ fn main() {
         // WALK=n: through all poses instead, n of them a second.
         let walk = var("WALK", 0.0);
         let real = |t: f32| -> Pose { if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
+        // SWING=mm: her breasts swing up and down by that much each way, `RUN_HZ` steps a second, and to the sides once in two of
+        // them, as in a run; the clothes' bones take the share vi_body gives them.
+        let swing = var("SWING", 0.0) * 1e-3;
+        let along: Vec<[f32; 2]> = { let roots = ["SEC_L_Full_Breast", "SEC_R_Full_Breast"].map(ogc_cloth::bones::joaat); c.names.iter().map(|n| { let on = |k: usize| *n == roots[k] || rest.below(*n, &[roots[k]]); if on(0) { return [1.0, 0.0] } if on(1) { return [0.0, 1.0] } match FOLLOW.iter().find(|f| ogc_cloth::bones::joaat(f.0) == *n) { Some((_, 0, w)) => [*w, 0.0], Some((_, 1, w)) => [0.0, *w], Some((_, _, w)) => [w / 2.0, w / 2.0], None => [0.0; 2] } }).collect() };
+        if swing > 0.0 { println!("SWING: {} bones of the breasts, {} of the clothes", along.iter().filter(|a| a[0] + a[1] == 1.0).count(), along.iter().filter(|a| a[0] + a[1] > 0.0 && a[0] + a[1] < 0.99).count()) }
+        let ribs = c.names.iter().position(|n| *n == ogc_cloth::bones::joaat("SKEL_Spine3")).unwrap();
+        let ribs_made = rest.whole(c.names[ribs]).and_then(|m| m.inverse()).unwrap();
+        let real = |t: f32| -> Pose {
+            let mut p = real(t);
+            // PUSH="in up" (mm): so far a small top pushes the breasts to the middle, back and up, all the time.
+            if let Ok(v) = std::env::var("PUSH") {
+                let v: Vec<f32> = v.split(' ').map(|v| v.parse::<f32>().unwrap() * 1e-3).collect();
+                let m = p[ribs].matrix().after(&ribs_made);
+                for k in 0..2 { let by = m.point(v3(if k == 0 { -v[0] } else { v[0] }, v[1], v[2])) - m.point(V3::ZERO); p.iter_mut().zip(&along).filter(|x| x.1[k] > 0.0).for_each(|(t, a)| t.t = t.t + by * if a[k] > var("PUSH_ALL", 9.0) { 1.0 } else { a[k] }); }
+            }
+            if swing > 0.0 {
+                let w = t * var("RUN_HZ", 2.7) * std::f32::consts::TAU;
+                let m = p[ribs].matrix().after(&ribs_made);
+                let axis = |v: V3| m.point(v) - m.point(V3::ZERO);
+                for (k, d) in [(0usize, 0.0f32), (1, 0.5)] {
+                    // Falls slower than it is caught, and one breast is a little behind the other.
+                    let by = v3(0.35 * (w / 2.0).sin(), -0.25 * (w - d + 0.8).sin(), (w - d).sin() + 0.25 * (2.0 * (w - d)).sin()) * swing;
+                    let by = axis(by);
+                    p.iter_mut().zip(&along).filter(|x| x.1[k] > 0.0).for_each(|(t, a)| t.t = t.t + by * a[k]);
+                }
+            }
+            p
+        };
         let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
         let mut rider = ogc_cloth::ride::Rider::default();
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.

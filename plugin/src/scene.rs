@@ -172,6 +172,8 @@ pub struct Scene {
     /// Names of the bones needed, in the order poses are given.
     pub names: Vec<u32>,
     pub rig: Arc<Rig>,
+    /// Points of the clothes that go with her pressed skin: the corners of the face under each, and how much with each.
+    close: Vec<(u32, [u32; 3], [f32; 3])>,
     sheets: Sheets,
     body: Body,
     sim: Sim,
@@ -458,11 +460,20 @@ impl Scene {
             return Err("too many layers".into());
         }
         let (mut made, mut hang, mut tris, mut layer, mut targets) = (Vec::new(), Hang::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut close = Vec::new();
         // Points nothing is to push.
         let mut lids = Vec::<usize>::new();
         for (l, &g) in order.iter().enumerate() {
             let (s, w, from) = (&worn.cloth[g], &welded[g], made.len() as u32);
             take(s, w, &laid[g], &mut names, &mut made, &mut hang);
+            if !s.with_her.is_empty() {
+                let bare_trunk = Body::new(skin_made.len(), &trunk, &skin_made);
+                close.extend(w.first.iter().zip(&laid[g]).enumerate().filter_map(|(v, (&i, p))| {
+                    let share = *s.with_her.get(i as usize).filter(|w| **w > 0.0)?;
+                    let (t, w) = bare_trunk.on(*p, 0.1)?;
+                    Some((from + v as u32, t, w.map(|w| w * share)))
+                }));
+            }
             // Past the rim of the skin, where a part of it is left out, nothing is under it.
             let under: Vec<f32> = laid[g].par_iter().map(|p| made_body.nearest(*p, 0.1).map_or(0.0, |(q, n, d)| { let h = (*p - q).dot(n); if h.abs() > 0.9 * d { h } else { 0.0 } })).collect();
             lids.extend(hidden(&w.tris, &laid[g], &under, &made_body).into_iter().map(|v| v + from as usize));
@@ -534,7 +545,7 @@ impl Scene {
         let (mut firm, mut opens, mut pieces_so_far) = (Vec::new(), Vec::new(), 0);
         let mut total = n + skin_made.len();
         // What looser cloth is kept off: her skin, and a tight top in place of the skin under it.
-        for (at, s, w, laid) in suits.iter().filter(|s| s.1.cups) {
+        for (at, _, w, laid) in suits.iter().filter(|s| s.1.cups) {
             cups.extend(Cups::new(&skin_made, &sleeved(&trunk, &[(laid, &w.tris)]), &w.tris.iter().map(|t| t.map(|v| v + *at as u32)).collect::<Vec<_>>(), true));
         }
         let tops = suits.iter().filter(|s| s.1.cups).flat_map(|(at, _, w, _)| w.tris.iter().map(|t| t.map(|v| v + *at as u32)));
@@ -645,7 +656,7 @@ impl Scene {
         let body = Body::new(skin_made.len(), &outermost(&skin_made, &skin_tris, &cups), &skin_made);
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, opens, cups, edges, pieces, fine, arms, sides, firm, hard, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
+            names, close, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, opens, cups, edges, pieces, fine, arms, sides, firm, hard, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }
@@ -704,7 +715,7 @@ impl Scene {
                 self.sim.set_target(&start);
                 self.sim.x = start;
             }
-            self.sim.follow(&place(&hang, &self.rig.made));
+            self.sim.follow(&place(&hang, &self.close_to_her()));
             self.let_go(&m, &skin);
             self.sim.vel.fill(V3::ZERO);
             stats = self.sim.step(Some(&self.body), &p);
@@ -714,6 +725,13 @@ impl Scene {
         }
         self.pose = Some(pose.to_vec());
         stats
+    }
+
+    /// The clothes as made, where a small top is taken in with the skin that is pressed in under it, or out.
+    fn close_to_her(&self) -> Vec<V3> {
+        let mut made = self.rig.made.clone();
+        self.close.iter().for_each(|(v, t, w)| t.iter().zip(w).for_each(|(s, w)| made[*v as usize] += (self.skin[*s as usize] - self.rig.skin_made[*s as usize]) * *w));
+        made
     }
 
     /// A limb that moves through cloth takes it along on the wrong side. Where the game has a point clear of the skin, and
