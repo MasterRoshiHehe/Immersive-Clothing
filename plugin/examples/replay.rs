@@ -401,20 +401,23 @@ fn main() {
     let (pressed, line) = (var("PRESS", 0.0) / 1e3, var("LINE", 0.25));
     // WAYS_OF=file: the press comes from there instead, lines of f32 x y z dx dy dz; each point takes that of the nearest three.
     let list: Vec<(V3, V3)> = std::env::var("WAYS_OF").map_or(Vec::new(), |f| std::fs::read(f).unwrap().chunks_exact(24).map(|b| { let v = |k: usize| f32::from_le_bytes(b[4 * k..4 * k + 4].try_into().unwrap()); (v3(v(0), v(1), v(2)), v3(v(3), v(4), v(5))) }).collect());
+    // WAYS_TO=file: and goes from there to this one and back, WAYS_HZ times a second; her skin is drawn PLAG frames after the clothes were told.
+    let list: Vec<(V3, V3, V3)> = { let to: Vec<V3> = std::env::var("WAYS_TO").map_or(Vec::new(), |f| std::fs::read(f).unwrap().chunks_exact(24).map(|b| { let v = |k: usize| f32::from_le_bytes(b[4 * k..4 * k + 4].try_into().unwrap()); v3(v(3), v(4), v(5)) }).collect()); list.iter().enumerate().map(|(i, l)| (l.0, l.1, to.get(i).map_or(V3::ZERO, |t| *t - l.1))).collect() };
+    let turns = std::env::var("WAYS_TO").is_ok();
     let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
     let cell = |m: V3| [m.x, m.y, m.z].map(|v| (v / 0.012).floor() as i32);
     list.iter().enumerate().for_each(|(i, l)| cells.entry(cell(l.0)).or_default().push(i));
     let from_list = !list.is_empty();
-    let way = move |m: V3| -> V3 { if from_list { let c = cell(m); let mut near: Vec<(f32, usize)> = (0..27).flat_map(|k| cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]).into_iter().flatten()).map(|i| ((list[*i].0 - m).norm2(), *i)).collect(); near.sort_by(|a, b| a.0.total_cmp(&b.0)); let (mut sum, mut all) = (V3::ZERO, 0.0f32); for (d, i) in near.iter().take(3) { let w = 1.0 / (d + 1e-8); sum = sum + list[*i].1 * w; all += w } return if all > 0.0 { sum * (1.0 / all) } else { V3::ZERO }; } let soft = |v: f32| v.clamp(0.0, 1.0) * v.clamp(0.0, 1.0) * (3.0 - 2.0 * v.clamp(0.0, 1.0)); let edge = soft((-0.03 - m.y) / 0.04) * soft((0.17 - m.x.abs()) / 0.04); let u = |z: f32, w: f32| (-((m.z - z) / w).powi(2)).exp(); v3(0.0, edge * pressed * (u(line, 0.008) * 0.5 - u(line + 0.025, 0.018)), 0.0) };
+    let way = move |m: V3, by: f32| -> V3 { if from_list { let c = cell(m); let mut near: Vec<(f32, usize)> = (0..27).flat_map(|k| cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]).into_iter().flatten()).map(|i| ((list[*i].0 - m).norm2(), *i)).collect(); near.sort_by(|a, b| a.0.total_cmp(&b.0)); let (mut sum, mut all) = (V3::ZERO, 0.0f32); for (d, i) in near.iter().take(3) { let w = 1.0 / (d + 1e-8); sum = sum + (list[*i].1 + list[*i].2 * by) * w; all += w } return if all > 0.0 { sum * (1.0 / all) } else { V3::ZERO }; } let soft = |v: f32| v.clamp(0.0, 1.0) * v.clamp(0.0, 1.0) * (3.0 - 2.0 * v.clamp(0.0, 1.0)); let edge = soft((-0.03 - m.y) / 0.04) * soft((0.17 - m.x.abs()) / 0.04); let u = |z: f32, w: f32| (-((m.z - z) / w).powi(2)).exp(); v3(0.0, edge * pressed * (u(line, 0.008) * 0.5 - u(line + 0.025, 0.018)), 0.0) * by };
     let mesh = worn.skin.iter().flat_map(|k| k.parts.first().map(|p| (p.at.points, k.made[..p.own.len()].to_vec()))).max_by_key(|p| p.1.iter().filter(|m| m.y < -0.04 && m.x.abs() < 0.15 && (0.2..0.3).contains(&m.z)).count()).unwrap();
-    let press = |share: f32| ogc_cloth::press::Press::new(mesh.0, mesh.1.iter().enumerate().map(|(i, m)| (i as u32, way(*m) * share)).filter(|b| b.1.norm() > 1e-5).collect());
+    let press = |share: f32| ogc_cloth::press::Press::new(mesh.0, mesh.1.iter().enumerate().map(|(i, m)| (i as u32, way(*m, share))).filter(|b| b.1.norm() > 1e-5).collect());
     if pressed > 0.0 {
         println!("press: {} points of the skin", press(1.0).by.len());
         if std::env::var("PRESSED").is_ok() {
             let clean = scene::Scene::new(&worn, &rest, &Default::default()).unwrap();
             let k = worn.skin.iter_mut().find(|k| k.parts[0].at.points == mesh.0).unwrap();
-            k.made.iter_mut().take(mesh.1.len()).for_each(|m| *m = *m + way(*m));
-            if let Some(near) = &mut k.near { near.made.iter_mut().for_each(|m| *m = *m + way(*m)); }
+            k.made.iter_mut().take(mesh.1.len()).for_each(|m| *m = *m + way(*m, 1.0));
+            if let Some(near) = &mut k.near { near.made.iter_mut().for_each(|m| *m = *m + way(*m, 1.0)); }
             let off = |p: &ogc_cloth::press::Press| { let s = scene::Scene::new(&worn, &rest, p).unwrap(); let mut d: Vec<f32> = s.rig.skin_made.iter().zip(&clean.rig.skin_made).map(|(a, b)| (*a - *b).norm() * 1e3).filter(|d| *d > 0.0).collect(); d.sort_by(f32::total_cmp); let n = d.len(); format!("{n} points: half {:.2} 90% {:.2} 99% {:.2} most {:.2} mm", d[n / 2], d[n * 9 / 10], d[n * 99 / 100], d[n - 1]) };
             println!("skin as made against the skin without a press: {}; if the press is not told: {}", off(&press(1.0)), off(&Default::default()));
             return;
@@ -557,7 +560,7 @@ fn main() {
         let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
         let mut rider = ogc_cloth::ride::Rider::default();
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
-        let share = |t: f32| if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
+        let share = |t: f32| if turns { (1.0 - (t * var("WAYS_HZ", 1.8) * std::f32::consts::TAU).cos()) / 2.0 } else if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
         let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
         let mut before: Vec<V3> = Vec::new();
         let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
@@ -617,8 +620,8 @@ fn main() {
                 let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
                 // A tight top counts as layer 0 too, but the press is about her skin only.
                 if pressed > 0.0 && v.layer == 0 && !v.shape.moves() {
-                    let by = share(when(f + var("LATE", 0.0) as i32));
-                    let made: Vec<V3> = made.iter().map(|m| *m + way(*m) * by).collect();
+                    let by = share(when(f + if turns { var("PLAG", 1.0) as i32 - var("BACK", 1.0) as i32 } else { var("LATE", 0.0) as i32 }));
+                    let made: Vec<V3> = made.iter().map(|m| *m + way(*m, by)).collect();
                     return points(&v.shape, &made, &m);
                 }
                 points(&v.shape, made, &m)
@@ -629,12 +632,13 @@ fn main() {
             }
             // OUT=dir: what is worn and the skin as they are at last, and as the game has them: numbers of points and faces, points, points of the
             // game, faces.
-            if let Ok(to) = std::env::var("OUT") && f + 1 == from + frames { let (now, game) = film.last().unwrap(); for (i, v) in seen.iter().enumerate() {
+            let every = var("EVERY", 0.0) as i32;
+            if let Ok(to) = std::env::var("OUT").map(|o| if every > 0 { let o = format!("{o}/{}", f - from); let _ = std::fs::create_dir_all(&o); o } else { o }) && (f + 1 == from + frames || every > 0 && (f - from) % every == 0) { let (now, game) = film.last().unwrap(); for (i, v) in seen.iter().enumerate() {
                 let mut b: Vec<u8> = [now[i].len() as u32, v.shape.tris.len() as u32].iter().flat_map(|n| n.to_le_bytes()).collect();
                 b.extend([&now[i], &game[i], &v.shape.made, &shapes[i]].iter().flat_map(|p| p.iter()).flat_map(|p| [p.x, p.y, p.z]).flat_map(f32::to_le_bytes));
                 b.extend(v.shape.tris.iter().flatten().flat_map(|n| n.to_le_bytes()));
                 std::fs::write(format!("{to}/{i}-layer{}-piece{}-level{}", v.layer, v.piece, v.level), b).unwrap();
-            } return; }
+            } if f + 1 == from + frames { return; } continue; }
             if std::env::var("NOSEE").is_ok() { continue; }
             if std::env::var("DEEP").is_ok() && f + 1 == from + frames {
                 let raw = &film.last().unwrap().1;
@@ -662,6 +666,34 @@ fn main() {
             for w in say.lines().filter(|l| l.contains("seen through")).flat_map(|l| l.split("  ").skip(1)) { if let Some((k, n)) = w.split_once(": ") && let Ok(n) = n.trim().parse::<f32>() { let e = every_pair.entry(k.trim().to_owned()).or_insert((0.0f32, 0.0f32)); *e = (e.0 + n / frames as f32, e.1.max(n)); } }
             all.push(format!("{v:.0}")); sum += v; most = most.max(v);
             if f + 1 == from + frames { println!("last frame: {}", say.trim()); }
+        }
+        // SPLIT=1: how far from the middle the inner edges of each half of a jacket are, by row (last frame).
+        if std::env::var("SPLIT").is_ok() && let Some((now, game)) = film.last() {
+            let ribs = s.names.iter().position(|n| *n == ogc_cloth::bones::joaat("SKEL_Spine3")).unwrap();
+            let last = bones(&slots, &real(when(from + frames - 1 + var("LATE", 0.0) as i32)));
+            let back = last[ribs].matrix().after(&s.rig.bones[ribs].undo).inverse().unwrap();
+            for (i, v) in seen.iter().enumerate().filter(|v| v.1.layer > 0 && v.1.layer < 9) {
+                // Skin points right behind the jacket's front, and how many of those came out through it.
+                for (b, low) in seen.iter().enumerate().filter(|b| b.1.layer < v.layer && b.1.shape.made.len() != 106 && b.1.level == 0 || b.1.layer == 0 && b.1.level == 0) { if b == i { continue }
+                    for (name, x) in [("game", game), ("now", now)] {
+                        let front = |m: &V3| m.y < -0.05 && m.x.abs() < 0.16 && (0.08..0.33).contains(&m.z);
+                        let tris: Vec<[u32; 3]> = low.shape.tris.iter().zip(&low.flip).filter(|t| front(&low.shape.made[t.0[0] as usize])).map(|(t, f)| if *f < 0.0 { [t[0], t[2], t[1]] } else { *t }).collect();
+                        let body = ogc::contact::Body::new(x[b].len(), &tris, &x[b]);
+                        let (mut all, mut under, mut deep) = (0.0, 0.0, 0.0f32);
+                        for t in v.shape.tris.iter().filter(|t| t.iter().all(|k| front(&v.shape.made[*k as usize]))) {
+                            let [a, bb, c] = t.map(|k| x[i][k as usize]);
+                            let area = (bb - a).cross(c - a).norm() * 0.5e4;
+                            if let Some((q, n, _)) = body.nearest((a + bb + c) / 3.0, 0.05) { let h = ((a + bb + c) / 3.0 - q).dot(n); all += area; if h < 0.0 { under += area; deep = deep.min(h) } if h < -0.0015 && name == "now" && std::env::var("DEEPER").is_ok() { let m = v.shape.made[t[0] as usize]; let w = x[i][t[0] as usize]; println!("DEEPER [{:.0} {:.0} {:.0}] h {:.0} at {:.2} {:.2} {:.2}", m.x * 1e3, m.z * 1e3, -m.y * 1e3, h * 1e3, w.x, w.y, w.z) } }
+                        }
+                        println!("UNDER piece {} over {}/layer{} {name}: {under:.0} of {all:.0} cm2 under, deepest {:.0} mm", v.piece, low.piece, low.layer, deep * 1e3);
+                    }
+                }
+                for (name, x) in [("made", None), ("game", Some(&game[i])), ("now", Some(&now[i]))] {
+                    let p: Vec<V3> = (0..v.shape.made.len()).map(|k| x.map_or(v.shape.made[k], |x| back.point(x[k]))).collect();
+                    let row = |z: f32, side: f32| (0..p.len()).filter(|k| (p[*k].z - z).abs() < 0.012 && p[*k].y < -0.05 && v.shape.made[*k].x * side > 0.0 && p[*k].x.abs() < 0.17).map(|k| (p[k].x * side * 1e3, -p[k].y * 1e3, v.shape.made[k])).min_by(|a, b| a.0.total_cmp(&b.0));
+                    println!("SPLIT piece {} level {} {name:4} {}", v.piece, v.level, [0.08, 0.11, 0.14, 0.17, 0.2, 0.23, 0.26, 0.29, 0.32].map(|z| [1.0, -1.0].map(|s| row(z, s).map_or("--".into(), |r| format!("{:.0}^{:.0}[{:.0},{:.0},{:.0}]", r.0, r.1, r.2.x * 1e3, r.2.z * 1e3, -r.2.y * 1e3))).join("/")).join("  "));
+                }
+            }
         }
         // DIP=1: how far forward the cloth is at 7 places across, row by row, as the game has it and as sent (last frame).
         if std::env::var("DIP").is_ok() && let Some((now, game)) = film.last() {

@@ -27,7 +27,7 @@ cost about three times as much.
 | What | Version |
 |---|---|
 | Leonida, Xbox Series version, running on PC through a runtime | **1.0.2.1** |
-| [VISE](https://github.com/letilav0/VISE) | played on **1.0.0**. **1.2.0** loads it without errors |
+| [VISE](https://github.com/letilav0/VISE) | played on **1.0.0** and **1.2.0** |
 | [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) | the version named in its release notes. The two share how Top Size works, so don't mix old and new |
 
 ## Install
@@ -40,9 +40,10 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 
 ## Good to know
 
-- Only Lucia's clothes are changed. Jason keeps his as the game has them (new in 0.3.9, so far tested outside the game only). After you switch
+- Only Lucia's clothes are changed. Jason keeps his as the game has them. After you switch
   away from her, hers are put back in about 8 seconds.
 - Everybody who wears the same piece as she does shows the same change.
+- New in 0.3.10 and not judged in play yet: less skin through moving tops, and jackets that lie as wide open as the game made them.
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - With newer builds of Immersive Bodies it often has to start over on a piece, and sometimes gives up on an outfit. The cause is not known yet.

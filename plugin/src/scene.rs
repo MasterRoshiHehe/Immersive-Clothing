@@ -18,6 +18,7 @@ use crate::cups::Cups;
 use crate::edge::Edge;
 use crate::press::Press;
 use crate::shade::{self, Slopes};
+use crate::open::Open;
 use crate::tent::Tent;
 use crate::wear::{Near, Part, Shape, Worn};
 
@@ -382,7 +383,7 @@ impl Scene {
                 let of = &w.of[begin..begin + part.own.len()];
                 begin += of.len();
                 if part.at.points == press.points {
-                    let by: HashMap<u32, V3> = press.by.iter().filter_map(|(v, by)| Some((*of.get(*v as usize)?, *by))).collect();
+                    let by: HashMap<u32, V3> = press.by.iter().enumerate().filter_map(|(k, (v, by))| Some((*of.get(*v as usize)?, *by + press.tucked.get(k).copied().unwrap_or(V3::ZERO)))).collect();
                     by.iter().for_each(|(v, by)| {
                         // Where the skin is bent sharply by the press, the way onto the near mesh may lead far along it.
                         let (made, laid) = (s.made[w.first[*v as usize]], &mut at[*v as usize]);
@@ -530,7 +531,7 @@ impl Scene {
             arms.sides(&made, &mine, |v| on_arm(&hang[v]), |v| !(from[l]..from[l + 1]).contains(&v) || still[v - from[l]], &bare_trunk, &sheet(l))
         }).fold(Default::default(), Sides::join)];
         let (mut pieces, mut of, mut cups, mut fine) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut firm = Vec::new();
+        let (mut firm, mut opens, mut pieces_so_far) = (Vec::new(), Vec::new(), 0);
         let mut total = n + skin_made.len();
         // What looser cloth is kept off: her skin, and a tight top in place of the skin under it.
         for (at, s, w, laid) in suits.iter().filter(|s| s.1.cups) {
@@ -596,13 +597,21 @@ impl Scene {
                 let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, &near.made, &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
                 let still = stays(s, &own, near.parts.clone());
                 sides.push(if layer == SUIT || !known { Default::default() } else { arms.sides(&made, &own.tris, |v| on_arm(&hang[v]), |v| still.get(v).copied().unwrap_or(false), &bare_trunk, &sheet(layer)) });
-                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_own(from_own, &own.tris));
+                let open = chest_at.filter(|_| known && layer != SUIT && s.across == Some(false)).and_then(|c| {
+                    Open::new((c, pieces.len() - 1), &made, &own.tris, 0..made.len(), |v| still.get(v).copied().unwrap_or(false), (&[skin_made.as_slice(), &all_made[..n]].concat(), &over_all(layer)))
+                });
+                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_open(open).with_own(from_own, &own.tris));
             }
             targets.extend(all);
         };
         for (l, &g) in order.iter().enumerate() {
             let (s, w) = (&worn.cloth[g], &welded[g]);
             firm.push(Firm::new(&all_made, &tris[..].iter().filter(|t| (from[l]..from[l + 1]).contains(&(t[0] as usize))).copied().collect::<Vec<_>>(), &made_body, [vec![false; from[l]], stays(s, w, 0..s.main)].concat()));
+            if let (Some(c), None | Some(false)) = (chest_at, s.across) {
+                let still = stays(s, w, 0..s.main);
+                opens.extend(Open::new((c, if s.across.is_some() { pieces_so_far } else { usize::MAX }), &made, &tris, from[l]..from[l + 1], |v| still[v - from[l]], (&[skin_made.as_slice(), &made].concat(), &over_all(l))));
+            }
+            pieces_so_far += usize::from(s.across.is_some());
             across(s, from[l]..from[l + 1], &w.tris, &laid[g], l, w, &mut of, &mut targets);
         }
         for (at, s, w, laid) in &suits {
@@ -636,7 +645,7 @@ impl Scene {
         let body = Body::new(skin_made.len(), &outermost(&skin_made, &skin_tris, &cups), &skin_made);
         let sim = Sim::new(cloth, &made);
         Ok(Scene {
-            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, cups, edges, pieces, fine, arms, sides, firm, hard, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
+            names, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, opens, cups, edges, pieces, fine, arms, sides, firm, hard, own, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }

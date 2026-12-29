@@ -9,13 +9,13 @@ use ogc::math::V3;
 use crate::bones::Aff;
 
 /// The grid: cells of 8 mm, from her right to her left and from the waist to the neck.
-const CELL: f32 = 0.008;
-const LEFT: f32 = -0.20;
+pub(crate) const CELL: f32 = 0.008;
+pub(crate) const LEFT: f32 = -0.20;
 const LOW: f32 = 0.06;
-const W: usize = 51;
-const H: usize = 51;
+pub(crate) const W: usize = 51;
+pub(crate) const H: usize = 51;
 /// Only what is made on the trunk: a sleeve in front of the chest is no part of it.
-const TRUNK: f32 = 0.18;
+pub(crate) const TRUNK: f32 = 0.18;
 /// A row without cloth this near the middle is open there.
 const MIDDLE: f32 = 0.013;
 /// Where the foremost cloth of a side is looked for.
@@ -99,16 +99,16 @@ pub struct Tent {
     laid: Vec<u16>,
 }
 
-fn x_of(i: usize) -> f32 {
+pub(crate) fn x_of(i: usize) -> f32 {
     LEFT + i as f32 * CELL
 }
 
-fn y_of(j: usize) -> f32 {
+pub(crate) fn y_of(j: usize) -> f32 {
     LOW + j as f32 * CELL
 }
 
 /// To her left, up, forward.
-fn seen(p: V3) -> V3 {
+pub(crate) fn seen(p: V3) -> V3 {
     V3 { x: p.x, y: p.z, z: -p.y }
 }
 
@@ -396,7 +396,7 @@ fn hang(loose: f32, tris: &[[u32; 3]], p: &mut [V3]) {
 
 /// The foremost cloth at each place of the grid. In between two points it goes
 /// on evenly, so that nothing jumps when the cloth moves a little.
-fn front(p: &[V3], tris: &[[u32; 3]]) -> Vec<f32> {
+pub(crate) fn front(p: &[V3], tris: &[[u32; 3]]) -> Vec<f32> {
     let mut z = vec![f32::NAN; W * H];
     for t in tris {
         let [a, b, c] = t.map(|v| p[v as usize]);
@@ -448,7 +448,7 @@ struct Line {
 }
 
 /// Fills in what is not known between and beyond the known values.
-fn fill(all: &mut [f32]) {
+pub(crate) fn fill(all: &mut [f32]) {
     let known: Vec<usize> = (0..all.len()).filter(|i| all[*i].is_finite()).collect();
     let (Some(&first), Some(&last)) = (known.first(), known.last()) else { return };
     let ends = (all[first], all[last]);
@@ -461,7 +461,7 @@ fn fill(all: &mut [f32]) {
 }
 
 /// Evens out a row of values; `near`: the shares of those 1, 2... away.
-fn even(all: &[f32], near: &[f32]) -> Vec<f32> {
+pub(crate) fn even(all: &[f32], near: &[f32]) -> Vec<f32> {
     let last = all.len() as isize - 1;
     let own = 1.0 - 2.0 * near.iter().sum::<f32>();
     (0..=last).map(|i| own * all[i as usize] + near.iter().enumerate().map(|(k, w)| { let k = k as isize + 1; w * (all[(i - k).max(0) as usize] + all[(i + k).min(last) as usize]) }).sum::<f32>()).collect()

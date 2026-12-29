@@ -19,6 +19,7 @@ pub mod tent;
 pub mod ride;
 pub mod scene;
 pub mod settings;
+pub mod open;
 pub mod original;
 pub mod fit;
 pub mod size;

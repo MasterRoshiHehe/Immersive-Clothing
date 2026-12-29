@@ -20,6 +20,28 @@ struct Block {
     used: u32,
     /// `used` times the number of a point and three `f32`: the way it was moved, in metres, in the space of the mesh as made.
     by: u64,
+    /// `used` ways more, or nothing: how much deeper than that each of these points lies in the mesh, out of the way of the
+    /// cloth over it. The clothes go by where the skin is said to be. A `vi_body` before 0.12 ends before this.
+    tucked: u64,
+}
+
+/// The least a block has: all but `tucked`.
+const FIRST: usize = 40;
+
+/// Its first words, with what comes after them only when it has that.
+fn head(at: usize) -> Option<Block> {
+    let size = read::<u32>(at)? as usize;
+    if size < FIRST { return None }
+    if size >= size_of::<Block>() { return read(at) }
+    let mut b = [0u8; size_of::<Block>()];
+    b[..FIRST].copy_from_slice(&bytes(at, FIRST)?);
+    Some(unsafe { std::ptr::read_unaligned(b.as_ptr().cast()) })
+}
+
+/// For vi_body: this one knows about `tucked`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ogc_cloth_knows_tucked() -> u32 {
+    1
 }
 
 /// Farther than this no skin is pressed: a number that says so is no way.
@@ -34,17 +56,19 @@ pub struct Press {
     pub points: usize,
     /// What is in that buffer now, on top of the shape as made.
     pub by: Vec<(u32, V3)>,
+    /// How much deeper than that each of them lies in the buffer. Empty: none does.
+    pub tucked: Vec<V3>,
 }
 
 impl Press {
     pub fn new(points: usize, by: Vec<(u32, V3)>) -> Press {
-        Press { turn: 0, points, by }
+        Press { turn: 0, points, by, tucked: Vec::new() }
     }
 }
 
 /// The block at `at`, `last` when nothing changed since. `None`: it is being written, or makes no sense.
 fn look(at: usize, last: &Arc<Press>) -> Option<Arc<Press>> {
-    let b = read::<Block>(at).filter(|b| b.size as usize >= size_of::<Block>() && b.turn & 1 == 0)?;
+    let b = head(at).filter(|b| b.turn & 1 == 0)?;
     if b.person == 0 || b.used == 0 {
         return Some(if last.by.is_empty() { last.clone() } else { Arc::default() });
     }
@@ -55,8 +79,9 @@ fn look(at: usize, last: &Arc<Press>) -> Option<Arc<Press>> {
         return None;
     }
     let all = bytes(b.by as usize, 16 * b.used as usize)?;
+    let deeper = if b.tucked != 0 { Some(bytes(b.tucked as usize, 12 * b.used as usize)?) } else { None };
     // Written in between: what was read is half one and half the other.
-    if read::<Block>(at)?.turn != b.turn {
+    if head(at)?.turn != b.turn {
         return None;
     }
     let by = all.chunks_exact(16).map(|e| {
@@ -64,7 +89,11 @@ fn look(at: usize, last: &Arc<Press>) -> Option<Arc<Press>> {
         let by = v3(f32::from_bits(word(1)), f32::from_bits(word(2)), f32::from_bits(word(3)));
         (word(0) < b.count && by.is_finite() && by.norm() < FARTHEST).then_some((word(0), by))
     }).collect::<Option<Vec<_>>>()?;
-    Some(Arc::new(Press { turn: b.turn, points: b.points as usize, by }))
+    let tucked = deeper.map_or(Some(Vec::new()), |all| all.chunks_exact(12).map(|e| {
+        let of = |k: usize| f32::from_le_bytes(e[4 * k..4 * k + 4].try_into().unwrap());
+        Some(v3(of(0), of(1), of(2))).filter(|t| t.is_finite() && t.norm() < FARTHEST)
+    }).collect())?;
+    Some(Arc::new(Press { turn: b.turn, points: b.points as usize, by, tucked }))
 }
 
 /// How the skin is pressed now. Never waits: while the block is written, `last` stands.
@@ -106,8 +135,8 @@ mod tests {
     #[test]
     fn a_block_is_taken_whole_or_not_at_all() {
         let mut e = [Entry(3, 0.0, -0.01, 0.0), Entry(7, 0.0, 0.0, 0.02)];
-        let mut b = Block { size: 40, turn: 2, person: 1, points: 0x5000_0000, count: 10, used: 2, by: e.as_ptr() as u64 };
-        assert_eq!(size_of::<Block>(), 40);
+        let mut b = Block { size: 40, turn: 2, person: 1, points: 0x5000_0000, count: 10, used: 2, by: e.as_ptr() as u64, tucked: 0 };
+        assert_eq!(size_of::<Block>(), 48);
         let none = Arc::default();
         let one = look(at(&b), &none).unwrap();
         assert_eq!((one.points, &one.by[..]), (0x5000_0000, &[(3, v3(0.0, -0.01, 0.0)), (7, v3(0.0, 0.0, 0.02))][..]));
@@ -126,6 +155,14 @@ mod tests {
         assert!(look(at(&b), &one).is_none());
         b.person = 0;
         assert!(look(at(&b), &one).unwrap().by.is_empty());
+        // Points that lie deeper than they are said to: in a block that says so.
+        let deep = [[0.0f32, 0.01, 0.0], [0.0, 0.02, 0.0]];
+        e[1] = Entry(7, 0.0, 0.0, 0.02);
+        std::hint::black_box(&e);
+        (b.person, b.used, b.turn, b.tucked) = (1, 2, 6, deep.as_ptr() as u64);
+        assert!(look(at(&b), &one).unwrap().tucked.is_empty());
+        b.size = 48;
+        assert_eq!(look(at(&b), &none).unwrap().tucked, vec![v3(0.0, 0.01, 0.0), v3(0.0, 0.02, 0.0)]);
         b.size = 8;
         assert!(look(at(&b), &one).is_none());
         assert!(look(0x10, &one).is_none());
