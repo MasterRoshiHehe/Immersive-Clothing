@@ -180,6 +180,7 @@ fn ticks() -> (u64, u64) {
 pub fn run() -> ! {
     let Some(folder) = host::folder() else { loop { host::wait(60_000) } };
     let log = Log::new(&folder);
+    crate::engine::tell_faults();
     log.say(&format!("ogc-cloth {} started", env!("CARGO_PKG_VERSION")));
     let mut file = File::default();
     let mut settings = file.read(&folder).unwrap_or_default();

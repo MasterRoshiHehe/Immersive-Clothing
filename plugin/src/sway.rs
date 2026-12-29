@@ -59,13 +59,23 @@ const FAST: f32 = 4.0;
 const PAUSE: f32 = 0.12;
 
 static ON: AtomicBool = AtomicBool::new(true);
+/// It is new: after a fault anywhere clothes are taken on without it, until the game is started again.
+static FAULT: AtomicBool = AtomicBool::new(false);
+
+pub fn fault() {
+    FAULT.store(true, Relaxed);
+}
+
+fn is_on() -> bool {
+    ON.load(Relaxed) && !FAULT.load(Relaxed)
+}
 
 pub fn on(is: bool) {
     ON.store(is, Relaxed);
 }
 
 pub fn kind(s: &Shape) -> Option<Kind> {
-    if !ON.load(Relaxed) { return None }
+    if !is_on() { return None }
     KNOWN.iter().find(|k| k.0 == [s.made.len(), s.tris.len()]).map(|k| k.1)
 }
 
@@ -260,7 +270,7 @@ fn spring(k: &Kind, h: f32) -> [f32; 4] {
 impl Swing {
     /// `hang`: how each point hangs on its bones, `game`: where, `moved`: how far contact has it from there. Adds the ways, as made.
     pub fn go(&mut self, s: &Sway, hang: &[Aff], game: &[V3], moved: &[V3], dt: f32, out: &mut [V3]) {
-        if !ON.load(Relaxed) { self.0.clear(); return }
+        if !is_on() { self.0.clear(); return }
         let new = self.0.len() != s.points.len() || !(1e-4..PAUSE).contains(&dt);
         if new { self.0 = s.points.iter().map(|p| [V3::ZERO, V3::ZERO, game[p.v], V3::ZERO]).collect() }
         let dt = if new { 1.0 } else { dt };

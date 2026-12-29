@@ -203,10 +203,23 @@ fn set_up(worn: &[Piece], skeleton: Skeleton, patient: bool) -> (Result<Read, St
     (done, said)
 }
 
+/// What the last fault was, and where.
+static FAULT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Has faults told to the log: the game has nowhere to show them.
+pub fn tell_faults() {
+    std::panic::set_hook(Box::new(|p| {
+        let what = p.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        *FAULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{what}, {}", p.location().map_or(String::new(), |l| l.to_string())));
+    }));
+}
+
 /// Runs a thread's work; a fault in it ends this outfit and nothing else.
 fn guarded(s: &Shared, work: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
-        s.desk().ready = Some(Err("the solver stopped by a fault".into()));
+        crate::sway::fault();
+        let why = FAULT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        s.desk().ready = Some(Err(format!("the solver stopped by a fault: {why}")));
     }
 }
 
