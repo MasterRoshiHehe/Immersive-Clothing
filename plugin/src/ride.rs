@@ -38,8 +38,14 @@ const CAME: f32 = 0.001;
 const ROOM: f32 = 0.008;
 /// So far the middle of a face stays off the skin.
 const CLEAR: f32 = 0.0015;
+/// Poses after a cut until everything has settled in the new one.
+const SINCE: usize = 12;
 /// Farthest one hold moves a point.
 const MOST: f32 = 0.05;
+/// Two places of two layers still belong together while the bones have moved them no further than this against each other
+/// since the hold was made, and twice as far apart they do not any more: an arm that lay against her side was taken away from
+/// it, and what was a hold would throw its sleeve out.
+const PART: f32 = 0.06;
 /// A way longer than this is none. On bones that make things a third as big a way of 10 cm is one of 30.
 const FAR: f32 = 0.5;
 /// Seconds in which most of the way from one answer to the next is gone.
@@ -87,6 +93,24 @@ struct Hold {
     up: ([u32; 3], [f32; 3]),
     low: ([u32; 3], [f32; 3]),
     gap: f32,
+    /// Where the game had the upper one from the lower one: how far off its face, and how far along it.
+    was: [f32; 2],
+}
+
+impl Hold {
+    fn lies(&self, game: &[V3]) -> [f32; 2] {
+        let [a, b, c] = self.low.0.map(|v| game[v as usize]);
+        let way = at(game, self.up) - at(game, self.low);
+        let n = (b - a).cross(c - a).normalized();
+        let off = way.dot(n);
+        [off, (way - n * off).norm()]
+    }
+
+    /// How much of it still counts.
+    fn share(&self, game: &[V3]) -> f32 {
+        let is = self.lies(game);
+        (2.0 - (is[0] - self.was[0]).hypot(is[1] - self.was[1]) / PART).clamp(0.0, 1.0)
+    }
 }
 
 /// What does not change while an outfit is worn.
@@ -310,15 +334,15 @@ fn hold(x: &[V3], n: V3, up: ([u32; 3], [f32; 3]), low: &Body, (t, w): ([u32; 3]
         gap = gap.max(ROOM);
     }
     // Sheets that look another way are other parts of the body.
-    (n.dot(out) > 0.4 && gap > -0.005).then(|| Hold { up, low: (t.map(|v| v + by), w), gap: gap.min(KEEP) })
+    (n.dot(out) > 0.4 && gap > -0.005).then(|| Hold { up, low: (t.map(|v| v + by), w), gap: gap.min(KEEP), was: [0.0; 2] })
 }
 
 /// Moves what is less far off the layer below than it held, or than `most`, out again.
-fn push(holds: &[Hold], most: f32, x: &mut [V3]) {
-    for h in holds {
+fn push(holds: &[Hold], shares: &[f32], most: f32, x: &mut [V3]) {
+    for (h, share) in holds.iter().zip(shares).filter(|h| *h.1 > 0.0) {
         let [a, b, c] = h.low.0.map(|v| x[v as usize]);
         let n = (b - a).cross(c - a).normalized();
-        let need = (h.gap.min(most) - (at(x, h.up) - at(x, h.low)).dot(n)).min(MOST);
+        let need = (h.gap.min(most) - (at(x, h.up) - at(x, h.low)).dot(n)).min(MOST) * share;
         if need > 0.0 {
             let all: f32 = h.up.1.iter().map(|w| w * w).sum();
             for (v, w) in h.up.0.into_iter().zip(h.up.1).filter(|h| h.1 > 0.0) {
@@ -357,6 +381,10 @@ pub struct Rider {
     to: (Vec<V3>, Vec<V3>),
     /// The bones of the last pose, and how the cloth around each point of the answer is turned against how the game has it.
     turned: (Vec<Aff>, Vec<V3>),
+    /// The last pose.
+    pose: Vec<Trs>,
+    /// So many more poses after a cut every mesh gets its points, also the ones for far away.
+    since: usize,
 }
 
 /// How much of the ways of a garment's points is taken: all, but none while they spoil it.
@@ -464,6 +492,13 @@ fn go_over(from: &mut Vec<V3>, to: &[V3], share: f32) {
 impl Rider {
     /// `dt`: seconds since the last frame.
     pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
+        if self.last.is_some() && crate::foresee::cut(&self.pose, pose) {
+            // What was on its way in the old pose has no meaning in this one.
+            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, ..Rider::default() };
+        }
+        self.pose.clear();
+        self.pose.extend_from_slice(pose);
+        self.since = self.since.saturating_sub(1);
         self.ask -= dt;
         if self.ask <= 0.0 || self.on.len() != rig.pieces.len() {
             (self.on, self.ask, self.look) = (rig.straight(), ASK, true);
@@ -504,6 +539,11 @@ impl Rider {
         rig.home(&stand, &mut out);
         self.turned = (stand.m, turns);
         out
+    }
+
+    /// Whether the camera cut a moment ago.
+    pub fn is_new(&self) -> bool {
+        self.since > 0
     }
 
     /// What `Target::look` needs, for the last answer.
@@ -887,9 +927,10 @@ impl Rig {
         x[n..].iter_mut().zip(lift.get(n..).unwrap_or(&[])).for_each(|(x, l)| *x = *x + *l);
         // From the skin outwards, so that what one layer gives way the next one gets to feel.
         for (l, holds) in held.holds.iter().enumerate() {
-            push(holds, KEEP, &mut x);
+            let shares: Vec<f32> = holds.par_iter().with_min_len(1024).map(|h| h.share(game)).collect();
+            push(holds, &shares, KEEP, &mut x);
             self.even_out(self.from[l]..self.from[l + 1], &free, &mut x);
-            push(holds, LEAST, &mut x);
+            push(holds, &shares, LEAST, &mut x);
             // Last, or the push tears it again.
             if let Some(firm) = self.firm.get(l) { turn.draw(l, firm, game, &mut x, laid, drawn) }
         }
@@ -923,7 +964,8 @@ impl Rig {
         let m = self.mats(pose);
         let free: Vec<V3> = bend(&m, &self.hang).iter().zip(&self.made).zip(&moved).map(|((a, p), by)| a.point(*p + *by)).collect();
         let mut held = Held { holds: Vec::new(), moved };
-        let (lift, _) = self.lift(&held, &self.stand(pose, &Press::default()), &self.straight(), None);
+        let stand = self.stand(pose, &Press::default());
+        let (lift, _) = self.lift(&held, &stand, &self.straight(), None);
         let mut x = free.clone();
         x.iter_mut().zip(&lift).for_each(|(x, l)| *x = *x + *l);
         held.holds = {
@@ -931,6 +973,7 @@ impl Rig {
             let anew = |v: usize| self.opens.iter().any(|o| hangs_open(o, &on) && o.is_laid(v));
             sheets.holds(&free, &x, &lift, skin, self.opens.iter().any(|o| hangs_open(o, &on)).then_some(&anew))
         };
+        held.holds.iter_mut().for_each(|l| l.par_iter_mut().with_min_len(1024).for_each(|h| h.was = h.lies(&stand.game)));
         held
     }
 }
@@ -985,6 +1028,24 @@ mod tests {
         let bulge = |points: usize, by: f32| rig.ride(&held, &rig.stand(&[at(0.0); 3], &Press::new(points, (0..36).map(|v| (v, v3(0.0, 0.0, by))).collect())), &[], &[], Turn::ALL, &mut Drawn::default());
         assert!((0..36).all(|v| { let m = bulge(8, 0.02); (m[v].z - 0.02).abs() < 1e-3 && (m[v + 36].z - 0.02).abs() < 1e-3 }));
         assert!(bulge(8, -0.01).iter().chain(&bulge(9, 0.02)).all(|m| m.norm() < 1e-5));
+    }
+
+    #[test]
+    fn a_hold_counts_while_the_bones_keep_its_two_places_together() {
+        let t = [v3(0.0, 0.0, 0.0), v3(0.1, 0.0, 0.0), v3(0.0, 0.1, 0.0)];
+        let with = |by: V3| [t[0], t[1], t[2], t[0] + by, t[1] + by, t[2] + by];
+        let one = [1.0 / 3.0; 3];
+        let mut h = Hold { up: ([3, 4, 5], one), low: ([0, 1, 2], one), gap: 0.01, was: [0.0; 2] };
+        h.was = h.lies(&with(v3(0.0, 0.0, 0.01)));
+        assert_eq!(h.share(&with(v3(0.0, 0.0, 0.01))), 1.0);
+        assert_eq!(h.share(&with(v3(0.05, 0.0, 0.01))), 1.0);
+        assert!((0.3..0.7).contains(&h.share(&with(v3(0.09, 0.0, 0.01)))));
+        assert_eq!(h.share(&with(v3(0.3, 0.0, -0.1))), 0.0);
+        // One that no longer counts moves nothing.
+        let mut x = with(v3(0.3, 0.0, -0.1)).to_vec();
+        let was = x.clone();
+        push(&[h], &[0.0], KEEP, &mut x);
+        assert_eq!(x, was);
     }
 
     #[test]

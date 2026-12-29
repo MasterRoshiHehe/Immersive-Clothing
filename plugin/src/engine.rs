@@ -384,7 +384,7 @@ fn ride(s: &Shared) {
         let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
         let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
-        let also_far = far == 0 || round >= far + FAR;
+        let also_far = far == 0 || round >= far + FAR || rider.is_new();
         if also_far {
             far = round;
         }

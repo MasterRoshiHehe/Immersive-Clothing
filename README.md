@@ -47,7 +47,7 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. 0.3.11 should fix that, but it is not proven in the game yet.
-- When the camera cuts to another view, black spikes can show on her clothes for a moment.
+- Up to 0.3.11 black spikes could show on her clothes when the camera cut to another view. 0.3.12 should fix that, also not proven in the game yet.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
 
 ## Build
