@@ -157,10 +157,13 @@ fn even(x: &[f32], times: usize) -> Vec<f32> {
 
 impl Lift {
     /// `made`: all clothes as made, `mine`: of this skirt, `over`: of those worn over it.
-    pub fn new(made: &[V3], mine: Range<usize>, over: Range<usize>) -> Option<Lift> {
+    pub fn new(made: &[V3], mine: Range<usize>, over: Range<usize>, at: Option<f32>) -> Option<Lift> {
         let all = &made[mine.clone()];
         let (low, high) = all.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
-        let belt: Vec<usize> = mine.clone().filter(|v| made[*v].z > high - BELT).collect();
+        // A dress hangs from her waist, a skirt from its waistband.
+        let from = at.unwrap_or(high - BELT);
+        let belt: Vec<usize> = mine.clone().filter(|v| made[*v].z > from && made[*v].z <= from + BELT).collect();
+        if belt.is_empty() { return None }
         let m = belt.iter().fold(V3::ZERO, |a, v| a + made[*v]) * (1.0 / belt.len().max(1) as f32);
         let middle = [m.x, m.y];
         let place = |p: &V3| { let (x, y) = (p.x - middle[0], p.y - middle[1]); (x.hypot(y), y.atan2(x)) };
@@ -169,7 +172,6 @@ impl Lift {
         let far = |s: &mut Option<f32>, v: f32| *s = Some(s.map_or(v, |o: f32| o.max(v)));
         for p in all { let (_, a) = place(p); far(&mut ends[bin(a)], -p.z) }
         let ends = fill(&mut ends)?;
-        let from = high - BELT;
         for p in all {
             let (r, a) = place(p);
             let k = bin(a);
@@ -336,7 +338,7 @@ mod tests {
     #[test]
     fn the_hem_ends_above_the_waistband_the_length_stays_and_down_it_is_as_made() {
         let made = skirt();
-        let l = Lift::new(&made, 0..made.len(), 0..0).unwrap();
+        let l = Lift::new(&made, 0..made.len(), 0..0, None).unwrap();
         let hang = vec![still(); made.len()];
         for (u, hem) in [(0.0, -0.22), (0.5, -0.12), (1.0, 0.1)] {
             let mut out = vec![V3::ZERO; made.len()];
@@ -358,6 +360,6 @@ mod tests {
         let mut made = skirt();
         let n = made.len();
         made.extend(skirt().into_iter().map(|p| v3(p.x * 1.05, p.y * 1.05, p.z)));
-        assert!(Lift::new(&made, 0..n, n..2 * n).unwrap().long() < 3.0);
+        assert!(Lift::new(&made, 0..n, n..2 * n, None).unwrap().long() < 3.0);
     }
 }

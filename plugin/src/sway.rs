@@ -2,7 +2,7 @@
 //! itself, on a spring to where its bones and the contact have it, and all of a garment on the same one, so that it moves as one
 //! cloth. How far it may, by how free it hangs: not at all at the top, most at the hem, and never on an arm.
 //!
-//! A test so far: only the garments in `KNOWN` do.
+//! Which garments do, and of what they are made: `physics.txt`.
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -19,6 +19,10 @@ use crate::wear::Shape;
 /// How a kind of cloth swings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kind {
+    /// g/m2, how much faster it swings than its weight alone makes it, and how far of its length: what `often` and `most` are when 0.
+    pub weight: f32,
+    pub stiff: f32,
+    pub share: f32,
     /// Swings a second, and how soon they die down: 1 is without coming back.
     pub often: f32,
     pub calm: f32,
@@ -34,22 +38,28 @@ pub struct Kind {
     pub whole: bool,
 }
 
-/// Stiff denim: a few cm, and quickly still again.
-const JACKET: Kind = Kind { often: 2.0, calm: 0.35, most: 0.045, from: Some(0.32), bend: 1.4, lifts: false, whole: false };
-/// Woven, in pressed pleats, about 250 g/m2. A sheet that long swings 1.25 times a second by its weight alone, the pleats make it
-/// a little stiffer, and the air it has to push aside stills it within two or three swings.
-const SKIRT: Kind = Kind { often: 1.4, calm: 0.22, most: 0.13, from: None, bend: 1.0, lifts: true, whole: true };
+impl Default for Kind {
+    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, whole: true } }
+}
+
+impl Kind {
+    /// When it hangs down this far, m. A limp sheet swings by its weight alone as a hanging chain does, slower the longer it is.
+    pub fn hung(self, long: f32) -> Kind {
+        let often = if self.often > 0.0 { self.often } else { self.stiff * 0.1914 * (9.81 / long.max(0.05)).sqrt() };
+        Kind { often, most: if self.most > 0.0 { self.most } else { (self.share * long).min(FURTHEST) }, ..self }
+    }
+}
+
+/// No hem goes further than this by itself, m.
+const FURTHEST: f32 = 0.20;
 const BELT: f32 = 0.05;
 /// Of `whole` cloth: how much of its swing along her is left where it lies on her, and how much sooner it swings next to its top
 /// than at the hem, which so comes after.
 const SLIDES: f32 = 0.2;
 const SOONER: f32 = 0.35;
-/// The air she runs through holds it back, by this much at 1 m/s and with the square of that, and no more than this, m.
+/// The air she runs through holds cloth of 250 g/m2 back by this much at 1 m/s and with the square of that, and no more than this, m.
 const WIND: f32 = 0.0016;
 const BLOWN: f32 = 0.045;
-
-/// Points and faces of the mesh worked with: jacketdenim_fr1_007 and skirtpencil_fr1_008.
-const KNOWN: [([usize; 2], Kind); 2] = [([5220, 5390], JACKET), ([1902, 1781], SKIRT)];
 
 /// So far off what is under it it stays, m.
 const OFF: f32 = 0.003;
@@ -92,7 +102,7 @@ pub fn on(is: bool) {
 
 pub fn kind(s: &Shape) -> Option<Kind> {
     if !is_on() { return None }
-    KNOWN.iter().find(|k| k.0 == [s.made.len(), s.tris.len()]).map(|k| k.1)
+    crate::physics::kind([s.made.len(), s.tris.len()])
 }
 
 struct Point {
@@ -211,6 +221,7 @@ impl Sway {
         let (low, high) = loose.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(made[*v].z), a.1.max(made[*v].z)));
         let from = kind.from.unwrap_or(high - BELT);
         if from - low < 0.05 { return None }
+        let kind = kind.hung(from - low);
         let near: Vec<(V3, f32)> = loose.par_iter().map(|v| {
             let p = made[*v];
             under.nearest(p, REACH).map_or((V3::ZERO, REACH), |(q, n, d)| {
@@ -229,7 +240,7 @@ impl Sway {
             if kind.whole { out = V3 { z: 0.0, ..made[v] - middle } }
             Some(Point { v, below: from - made[v].z, down, around: made[v].x.atan2(-made[v].y), free, out: out.normalized(), room, own })
         }).collect::<Vec<_>>();
-        (!points.is_empty()).then_some(Sway { kind, points, hers: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len()) } else { None }, mine })
+        (!points.is_empty()).then_some(Sway { kind, points, hers: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
     }
 
     /// `skin`: all of hers as made, `body`: its faces without the arms. `made` and `tris`: of all clothes. `near`: of each mesh seen
@@ -335,7 +346,7 @@ impl Swing {
         let whole = s.kind.whole;
         self.2 = (self.2 + if new { 0.0 } else { dt }) % 60.0;
         let (time, wind) = (self.2, goes.v.norm());
-        let wind = if whole && wind > 0.1 { goes.v * (-(WIND * wind * wind).min(BLOWN) / wind) } else { V3::ZERO };
+        let wind = if whole && wind > 0.1 { goes.v * (-(WIND * 250.0 / s.kind.weight * wind * wind).min(BLOWN) / wind) } else { V3::ZERO };
         // She turns, and what is behind her stays there.
         let (sin, cos) = (-goes.w * dt).sin_cos();
         let back = |p: V3| V3 { x: cos * p.x - sin * p.y, y: sin * p.x + cos * p.y, z: p.z };
@@ -392,13 +403,15 @@ mod tests {
     use super::*;
     use ogc::math::v3;
 
+    fn jacket() -> Kind { crate::physics::kind([5220, 5390]).unwrap() }
+
     fn still() -> Aff { Aff { m: [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)], t: V3::ZERO } }
 
     /// A curtain in front of a wall, 25 mm off it, its top at 0.3.
     fn curtain() -> (Vec<V3>, Sway) {
         let wall = [v3(-1.0, 0.0, -1.0), v3(1.0, 0.0, -1.0), v3(0.0, 0.0, 2.0)];
         let made: Vec<V3> = (0..31).map(|i| v3(0.0, -0.025, 0.3 - i as f32 * 0.01)).collect();
-        let s = Sway::new(JACKET, &made, 0..31, |_| 0.0, &Body::new(3, &[[0, 1, 2]], &wall)).unwrap();
+        let s = Sway::new(jacket(), &made, 0..31, |_| 0.0, &Body::new(3, &[[0, 1, 2]], &wall)).unwrap();
         (made, s)
     }
 
@@ -409,7 +422,7 @@ mod tests {
             let by = move_to(i as f32 * dt);
             let mut out = vec![V3::ZERO; made.len()];
             w.go(&s, &vec![still(); made.len()], &made.iter().map(|p| *p + by).collect::<Vec<_>>(), &vec![V3::ZERO; made.len()], dt, Goes::default(), &mut out);
-            assert!(out[0].norm() < 0.01 && out[30].norm() <= JACKET.most);
+            assert!(out[0].norm() < 0.01 && out[30].norm() <= jacket().most);
             out[30]
         }).collect()
     }

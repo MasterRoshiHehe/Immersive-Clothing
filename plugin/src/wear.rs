@@ -50,6 +50,8 @@ pub struct Part {
     pub loose: Vec<bool>,
     /// Only seen from further away.
     pub far: bool,
+    /// The names of the bones each point of it hangs on, for a mesh that only follows; empty where that is not known.
+    pub hung: Vec<[(u32, f32); 8]>,
     /// Which way its points look, where the mesh has that the usual way.
     pub look: Option<Look>,
     /// The stream of the bone numbers where we take points from the game's sheet: where it is, as it was, and without the names
@@ -242,7 +244,7 @@ impl Part {
             _ => vec![false; g.count],
         };
         let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
-        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0, look: Look::read(g, all), taken: None }, at))
+        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0, hung: Vec::new(), look: Look::read(g, all), taken: None }, at))
     }
 }
 
@@ -270,6 +272,33 @@ impl Worn {
     }
 }
 
+/// The bones of each point of a mesh, by their place in its list, and the shares, together 1.
+fn hung(g: &Geometry, all: &[u8]) -> Option<Vec<[(usize, f32); 8]>> {
+    let mut hang = vec![[(0, 0.0f32); 8]; g.count];
+    let mut any = false;
+    for (set, (b, w)) in BONES.into_iter().enumerate() {
+        let (Some((b, size)), Some((w, 4))) = (stream(g, all, b), stream(g, all, w)) else { continue };
+        any = true;
+        for (v, h) in hang.iter_mut().enumerate() {
+            for k in 0..4 {
+                let bone = match size {
+                    16 => u32::from_le_bytes(b[16 * v + 4 * k..16 * v + 4 * k + 4].try_into().unwrap()) as usize & 0xFFF,
+                    4 => b[4 * v + k] as usize,
+                    _ => return None,
+                };
+                h[4 * set + k] = (bone, f32::from(w[4 * v + k]));
+            }
+        }
+    }
+    if !any { return None }
+    for h in &mut hang {
+        let sum: f32 = h.iter().map(|h| h.1).sum();
+        if sum <= 0.0 { return None }
+        h.iter_mut().for_each(|h| h.1 /= sum);
+    }
+    Some(hang)
+}
+
 impl Shape {
     /// A drawable's models. `None` when a mesh of its nearest level is not understood.
     pub fn read(models: &[Model]) -> Option<Shape> {
@@ -278,44 +307,25 @@ impl Shape {
         for m in models {
             for g in &m.geometries {
                 let all = bytes(g.points, g.points_len)?;
-                let Some((part, at)) = Part::read(g, m.level, &all) else {
+                let Some((mut part, at)) = Part::read(g, m.level, &all) else {
                     if m.level == 0 { return None } else { continue }
                 };
                 if m.level == 0 {
                     let from = s.made.len() as u32;
                     let mut hang = vec![[(0u16, 0.0f32); 8]; g.count];
                     let mine: Vec<u16> = m.bones.iter().map(|n| *number.entry(*n).or_insert_with(|| { s.names.push(*n); s.names.len() as u16 - 1 })).collect();
-                    let mut any = false;
-                    for (set, (b, w)) in BONES.into_iter().enumerate() {
-                        let (Some((b, size)), Some((w, 4))) = (stream(g, &all, b), stream(g, &all, w)) else { continue };
-                        any = true;
-                        for (v, h) in hang.iter_mut().enumerate() {
-                            for k in 0..4 {
-                                let bone = match size {
-                                    16 => u32::from_le_bytes(b[16 * v + 4 * k..16 * v + 4 * k + 4].try_into().unwrap()) as usize & 0xFFF,
-                                    4 => b[4 * v + k] as usize,
-                                    _ => return None,
-                                };
-                                let share = f32::from(w[4 * v + k]);
-                                if share > 0.0 {
-                                    h[4 * set + k] = (*mine.get(bone)?, share);
-                                }
-                            }
-                        }
-                    }
-                    if !any {
-                        return None;
-                    }
-                    for h in &mut hang {
-                        let sum: f32 = h.iter().map(|h| h.1).sum();
-                        if sum <= 0.0 {
-                            return None;
-                        }
-                        h.iter_mut().for_each(|h| h.1 /= sum);
-                    }
+                    for (h, by) in hang.iter_mut().zip(hung(g, &all)?) { for (h, (b, w)) in h.iter_mut().zip(by).filter(|x| x.1.1 > 0.0) { *h = (*mine.get(b)?, w) } }
                     s.hang.extend(hang);
                     s.made.extend(&at);
                     s.tris.extend(faces(&crate::lid::as_made(g.meshlets, bytes(g.meshlets, g.meshlets_len)?), g.count)?.iter().map(|t| t.map(|v| v + from)));
+                }
+                // For a distance it hangs on other and fewer bones.
+                if m.level > 0 {
+                    part.hung = hung(g, &all).and_then(|all| all.into_iter().map(|h| {
+                        let mut out = [(0, 0.0); 8];
+                        for (o, h) in out.iter_mut().zip(h).filter(|x| x.1.1 > 0.0) { *o = (*m.bones.get(h.0)?, h.1) }
+                        Some(out)
+                    }).collect::<Option<Vec<_>>>()).unwrap_or_default();
                 }
                 s.main += usize::from(m.level == 0);
                 s.parts.push(part);
@@ -485,6 +495,11 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             }
             if f.word == 0 {
                 s.parts.iter_mut().for_each(|p| p.far = true);
+                let mut from = 0;
+                for p in &mut s.parts[..s.main] {
+                    p.hung = s.hang[from..from + p.own.len()].iter().map(|h| h.map(|h| if h.1 > 0.0 { (s.names[h.0 as usize], h.1) } else { (0, 0.0) })).collect();
+                    from += p.own.len();
+                }
             }
             shape.parts.extend(s.parts);
             shape.places.extend(s.places);
@@ -493,6 +508,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         let kind = crate::sway::kind(&shape);
         let swings = kind.is_some();
         if kind.is_some_and(|k| k.lifts) { shape.parts.iter_mut().for_each(Part::more_room) }
+        // From a distance too it has to go with every frame: what is late by a moment hangs where the cloth was then.
+        if swings { shape.parts.iter_mut().for_each(|p| p.far = false) }
         if swings && !shape.chest {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, f32::MIN));
         } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {

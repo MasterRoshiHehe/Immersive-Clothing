@@ -440,7 +440,7 @@ fn ride(s: &Shared) {
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
         for (i, t) in targets.iter().enumerate().filter(|t| also_far || !t.1.part.far) {
-            let (q, c) = t.pack_turned(|v| moved[v], &rig.made, rig.turned_over(t.on(), rider.up().0));
+            let (q, c) = t.pack_turned(|v| moved[v], &rig.made, rig.turned_over(t.on(), rider.up().0), rider.stood());
             cut += c;
             if t.part.differ(&q, &last[i], OFF) {
                 last[i].clone_from(&q);

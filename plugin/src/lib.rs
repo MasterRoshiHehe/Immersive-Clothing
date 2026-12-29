@@ -9,6 +9,7 @@ pub mod garment;
 pub mod mark;
 pub mod mem;
 pub mod press;
+pub mod physics;
 pub mod bridge;
 pub mod cups;
 pub mod iron;

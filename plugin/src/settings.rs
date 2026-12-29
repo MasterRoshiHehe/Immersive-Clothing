@@ -42,7 +42,7 @@ budget=0.3
 wide=1
 ; 1 rests while the phone is out: the clothes keep their shape and follow the body, nothing is worked out or sent.
 phone_rest=1
-; 1 lets free hanging cloth swing (a test: Baddie Cropped Denim Jacket and Pleated Mini Skirt only).
+; 1 lets the clothes swing that are named in the mod, or in physics.txt beside this file.
 swing=1
 ";
 

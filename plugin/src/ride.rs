@@ -400,6 +400,8 @@ pub struct Rider {
     to: (Vec<V3>, Vec<V3>),
     /// The bones of the last pose, and how the cloth around each point of the answer is turned against how the game has it.
     turned: (Vec<Aff>, Vec<V3>),
+    /// And how each point of the clothes stood in it.
+    hung: Vec<Aff>,
     /// The last pose.
     pose: Vec<Trs>,
     /// How fast she falls, m/s: to be told before each `ride`.
@@ -567,6 +569,7 @@ impl Rider {
         let turns = rig.turns(&stand, &out);
         rig.home(&stand, &mut out);
         self.turned = (stand.m, turns);
+        self.hung = stand.hang;
         out
     }
 
@@ -581,6 +584,11 @@ impl Rider {
     }
 
     /// What `Target::look` needs, for the last answer.
+    /// How the bones and the points of the clothes stood.
+    pub fn stood(&self) -> (&[Aff], &[Aff]) {
+        (&self.turned.0, &self.hung)
+    }
+
     pub fn turned(&self) -> (&[Aff], &[V3]) {
         (&self.turned.0, &self.turned.1)
     }

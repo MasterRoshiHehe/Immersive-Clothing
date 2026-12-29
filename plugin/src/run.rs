@@ -187,6 +187,8 @@ pub fn run() -> ! {
     let mut settings = file.read(&folder).unwrap_or_default();
     crate::size::on(settings.enabled);
     crate::sway::on(settings.swing);
+    let mut physics = crate::physics::File::default();
+    if let Some(said) = physics.read(&folder) { log.say(&said) }
     log.say(&format!("{settings:?}"));
     WIDE.store(settings.wide, Relaxed);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(settings.threads).start_handler(|_| crate::calm()).build();
@@ -292,6 +294,7 @@ pub fn run() -> ! {
                 refused.clear();
                 again = 0;
             }
+            let anew = physics.read(&folder).map(|said| { log.say(&said); refused.clear() }).is_some();
             if renderer.is_none() {
                 match Renderer::find(host::base()) {
                     Ok(Some(r)) => renderer = Some(r),
@@ -309,14 +312,14 @@ pub fn run() -> ! {
             }
             let on = settings.enabled && lucia;
             let worn = pieces(person);
-            let stands = outfit.as_mut().is_some_and(|o| on && o.worn == worn && if check || o.failed { o.still(&log) } else { true });
+            let stands = outfit.as_mut().is_some_and(|o| on && !anew && o.worn == worn && if check || o.failed { o.still(&log) } else { true });
             if !stands && let Some(mut o) = outfit.take() {
                 if o.running {
                     o.tell(&log, &mut cost);
                 }
                 renderer.into_iter().for_each(|r| o.meshes.iter_mut().for_each(|m| m.give_back(r)));
                 since = now;
-                again = if o.worn == worn && on { again + 1 } else { 0 };
+                again = if o.worn == worn && on && !anew { again + 1 } else { 0 };
                 if again >= TRIES {
                     log.say("started over too often, this outfit is left as it is");
                     refused.push(worn.clone());

@@ -1,0 +1,23 @@
+; Which clothes swing, and what they are made of. This list is built in. The mod also reads ogc-cloth\physics.txt beside its log:
+; the same kinds of lines, new ones are added and the same name again replaces it. Changes are taken over within two seconds.
+;
+; fabric NAME key=value ...
+;   weight  g/m2: light cloth is held back more by the air
+;   stiff   how much faster it swings than a limp sheet of its length does by its weight alone
+;   calm    how soon it is still: 0.2 after two or three swings, 1 at once
+;   share   how far the hem may go, as a share of how long it hangs
+;   bend    1: gives evenly from top to hem, more: mostly near the hem
+;   whole   1: all below its top swings, also from walking and turning (skirts). 0: only what hangs free (jackets)
+;   lifts   1: goes up when she falls
+fabric pleats   weight=250 stiff=1.12 calm=0.22 share=0.43 bend=1.0 whole=1 lifts=1
+fabric denim    weight=400 stiff=1.60 calm=0.35 share=0.15 bend=1.4 whole=0 lifts=0
+; Not yet seen in the game:
+fabric light    weight=120 stiff=1.05 calm=0.28 share=0.50 bend=1.0 whole=1 lifts=1
+fabric cotton   weight=180 stiff=1.10 calm=0.25 share=0.43 bend=1.0 whole=1 lifts=1
+fabric heavy    weight=350 stiff=1.25 calm=0.30 share=0.30 bend=1.2 whole=1 lifts=1
+;
+; wear NAME points faces FABRIC key=value ...    (points and faces of its middle mesh, physics.py prints this line)
+;   from    m above her waist where it begins to hang. Left out: 5 cm below its own top (a skirt's waistband)
+;   often   swings a second, most  the furthest it goes in m: instead of stiff and share. Any key of the fabric too.
+wear jacketdenim_fr1_007 5220 5390 denim from=0.32 often=2.0 most=0.045
+wear skirtpencil_fr1_008 1902 1781 pleats often=1.4 most=0.13

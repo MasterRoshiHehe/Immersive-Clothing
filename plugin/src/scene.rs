@@ -120,6 +120,8 @@ pub struct Target {
     /// The bones of its points and the slopes of their shares. Empty: it is lit as the game has it.
     hang: Hang,
     slopes: Vec<Slopes>,
+    /// Its bones where they are not those of what it follows. Empty: they are, or are not known.
+    apart: Hang,
 }
 
 impl Target {
@@ -160,18 +162,27 @@ impl Target {
 
     /// `by`: how far each point of the scene went.
     pub fn pack(&self, by: impl Fn(usize) -> V3) -> (Vec<u64>, usize) {
-        self.pack_turned(by, &[], 0.0)
+        self.pack_turned(by, &[], 0.0, (&[], &[]))
     }
 
     /// The same where cloth is turned over: a lining, a hem or a pleat that only follows would stay on the side it was made on
-    /// and come through. `made`: all clothes as made, `share`: how much of that turn.
-    pub fn pack_turned(&self, by: impl Fn(usize) -> V3, made: &[V3], share: f32) -> (Vec<u64>, usize) {
+    /// and come through. `made`: all clothes as made, `share`: how much of that turn. `m` and `hang`: how the bones and the points of
+    /// the scene stand.
+    pub fn pack_turned(&self, by: impl Fn(usize) -> V3, made: &[V3], share: f32, (m, hang): (&[Aff], &[Aff])) -> (Vec<u64>, usize) {
         let mut cut = 0;
         let mut out = Vec::with_capacity(BOX_WORDS + self.of.len());
         out.extend(self.part.header[0]);
-        out.extend(self.of.iter().zip(&self.places).map(|(v, p)| {
-            let at = *p + (0..3).fold(V3::ZERO, |a, k| if v.1[k] > 0.0 { a + by(v.0[k] as usize) * v.1[k] } else { a });
-            let at = if share > 0.0 { at + beside(*p, v, made, &by).unwrap_or(V3::ZERO) * share } else { at };
+        out.extend(self.of.iter().zip(&self.places).enumerate().map(|(i, (v, p))| {
+            let way = (0..3).fold(V3::ZERO, |a, k| if v.1[k] > 0.0 { a + by(v.0[k] as usize) * v.1[k] } else { a });
+            let way = if share > 0.0 { way + beside(*p, v, made, &by).unwrap_or(V3::ZERO) * share } else { way };
+            // The same way in the world, not as made: the sheet of cloth it follows may be turned quite otherwise than her thigh.
+            let way = if let Some(h) = self.apart.get(i).filter(|_| !hang.is_empty() && way.norm2() > 1e-8) {
+                let (mut on, mut own) = (Aff::ZERO, Aff::ZERO);
+                (0..3).filter(|k| v.1[*k] > 0.0).for_each(|k| if let Some(a) = hang.get(v.0[k] as usize) { on.add(a, v.1[k]) });
+                h.iter().filter(|h| h.1 > 0.0).for_each(|h| if let Some(a) = m.get(h.0 as usize) { own.add(a, h.1) });
+                own.undo_way(on.way(way)).filter(|w| w.is_finite() && w.norm2() < 4.0 * way.norm2()).unwrap_or(V3::ZERO)
+            } else { way };
+            let at = *p + way;
             let (q, edge) = self.part.packing.pack([at.x, at.y, at.z].map(f64::from));
             cut += usize::from(edge);
             q
@@ -393,7 +404,15 @@ fn follow(s: &Shape, names: &[u32], w: &Welded, laid: &[V3], from: u32, layer: u
             Some((_, b)) => b.chunks_exact(b.len() / places.len()).map(shade::slopes).collect(),
             None => Vec::new(),
         };
-        Target { part: part.clone(), layer, of, places: places.clone(), hang, slopes }
+        // A mesh that hangs on other bones than what it follows: a way as made there is another one here.
+        let apart: Hang = if part.hung.is_empty() || k < s.main { Hang::new() } else {
+            part.hung.iter().map(|h| {
+                let mut out = [(0, 0.0); 8];
+                for (o, h) in out.iter_mut().zip(h).filter(|h| h.1.1 > 0.0) { *o = (names.iter().position(|m| *m == h.0)? as u16, h.1) }
+                Some(out)
+            }).collect::<Option<Hang>>().unwrap_or_default()
+        };
+        Target { part: Part { hung: Vec::new(), ..part.clone() }, layer, of, places: places.clone(), hang, slopes, apart }
     }).collect()
 }
 
@@ -562,6 +581,10 @@ impl Scene {
                 if !names.contains(&b) && rest.whole(b).is_some() { names.push(b) }
             }
         }
+        // And those for a distance on others altogether.
+        for b in worn.cloth.iter().chain(worn.skin.iter().filter(|s| s.moves())).flat_map(|s| &s.parts[s.main..]).flat_map(|p| p.hung.iter().flatten()).filter(|h| h.1 > 0.0).map(|h| h.0) {
+            if !names.contains(&b) && rest.whole(b).is_some() { names.push(b) }
+        }
         let chest_at = names.iter().position(|n| *n == ribs);
         let bones = names.iter().map(|n| {
             let a = rest.whole(*n).ok_or_else(|| format!("bone {n:08x} is not known"))?;
@@ -707,7 +730,7 @@ impl Scene {
             let k = skin_made.len() as u32;
             let under: Vec<[u32; 3]> = skin_tris.iter().copied().chain(all_tris.iter().filter(|t| (t[0] as usize) < from[l]).map(|t| t.map(|v| v + k))).collect();
             // A jacket has the top below it to stay off, a skirt nothing but her.
-            let hers: Vec<[u32; 3]> = if kind.from.is_none() { skin_tris.iter().filter(|t| !t.iter().any(|v| skin_hang[*v as usize].iter().any(|h| h.1 > 0.0 && arm.get(h.0 as usize).is_some_and(|a| *a)))).copied().collect() } else { Vec::new() };
+            let hers: Vec<[u32; 3]> = if kind.whole { skin_tris.iter().filter(|t| !t.iter().any(|v| skin_hang[*v as usize].iter().any(|h| h.1 > 0.0 && arm.get(h.0 as usize).is_some_and(|a| *a)))).copied().collect() } else { Vec::new() };
             // Not those of a tight top, which counts as part of her: its points are not among these.
             let clothes: Vec<[u32; 3]> = all_tris.iter().filter(|t| t.iter().all(|v| (*v as usize) < made.len())).copied().collect();
             let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet)));

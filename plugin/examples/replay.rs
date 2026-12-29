@@ -346,6 +346,7 @@ fn main() {
     let mine = records(c.data, None).unwrap();
     let mut rest = Rest(mine.iter().copied().collect::<HashMap<_, _>>());
     println!("the two descriptions of the skeleton differ by {:.6}", check(c.data, &mine, &rest).unwrap());
+    let found_all: Vec<Vec<ogc_cloth::garment::Model>> = c.found.iter().map(|f| f.models.clone()).collect();
     let mut worn = wear::read_worn(&c.found, &rest.0);
     if let Ok(only) = std::env::var("CLOTH") {
         let only: Vec<usize> = only.split(',').map(|v| v.parse().unwrap()).collect();
@@ -559,6 +560,8 @@ fn main() {
     let mut p = scene::params(var("IT", 3.0) as u32, var("PARTS", 4.0) as u32);
     if let Ok(mm) = std::env::var("BETWEEN") { let v = mm.parse::<f32>().unwrap() * 1e-3; (p.radii.rq, p.radii.between) = (v, v); }
     ogc_cloth::sway::on(std::env::var("NOSWING").is_err());
+    // PHYSICS="line|line": more lines of physics.txt.
+    if let Ok(more) = std::env::var("PHYSICS") { println!("{}", ogc_cloth::physics::take(&more.replace('|', "\n"))) }
     if std::env::var("CLOCK").is_ok() {
         // As in the running game: frames, updates that take their time, answers that are seen late. The body swings from the
         // first mark to the last one and back `HZ` times a second.
@@ -619,6 +622,7 @@ fn main() {
         let share = |t: f32| if turns { (1.0 - (t * var("WAYS_HZ", 1.8) * std::f32::consts::TAU).cos()) / 2.0 } else if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
         let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
         let mut before: Vec<V3> = Vec::new();
+        let mut past: Vec<Vec<V3>> = Vec::new();
         let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
         let mut every_pair = std::collections::BTreeMap::<String, (f32, f32)>::new();
         let (ride, mut rode, mut work) = (std::env::var("RIDE").is_ok(), 0.0f32, 0.0f32);
@@ -686,6 +690,28 @@ fn main() {
                 }
                 points(&v.shape, made, &m)
             }).collect();
+            // FARS=n: the meshes for a distance of what swings, as fresh as can be and n frames old: how far their points are from the
+            // middle one's where both are, and the longest face, mm.
+            if let Ok(old) = std::env::var("FARS").map(|n| n.parse::<usize>().unwrap()) {
+                past.push(moved.clone());
+                let worst = |x: &[V3], y: &[V3], tris: &[[u32; 3]]| { let mut d: Vec<f32> = x.iter().map(|p| y.iter().map(|q| (*p - *q).norm2()).fold(f32::MAX, f32::min).sqrt() * 1e3).collect(); d.sort_by(f32::total_cmp); let e = tris.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| (x[a as usize] - x[b as usize]).norm()).fold(0.0, f32::max) * 1e3; format!("{:.0}/{:.0} longest {e:.0}", d[d.len() * 9 / 10], d[d.len() - 1]) };
+                for (i, v) in seen.iter().enumerate().filter(|(_, v)| ogc_cloth::sway::kind(&v.shape).is_some()) {
+                    let Some(file) = found_all.iter().find(|f| f.iter().flat_map(|m| &m.geometries).any(|g| g.points == v.shape.parts[0].at.points)) else { continue };
+                    for level in 1..8 {
+                        let m: Vec<_> = file.iter().filter(|m| m.level == level).map(|m| { let mut m = m.clone(); m.level = 0; m }).collect();
+                        let Some(far) = Shape::read(&m).filter(|s| !s.made.is_empty()) else { continue };
+                        let theirs: Vec<Aff> = bones(&far.names.iter().map(|n| slot(*n)).collect::<Vec<_>>(), &pose).iter().zip(&far.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect();
+                        let of = |by: &Vec<V3>, up: f32| { let mut made = far.made.clone(); let mut from = 0; for part in far.parts.iter() { let Some(t) = s.targets.iter().find(|t| t.part.at.points == part.at.points) else { println!("no target"); continue }; for (o, q) in made[from..].iter_mut().zip(&t.pack_turned(|v| by[v], &s.rig.made, s.rig.turned_over(t.on(), up), if std::env::var("NOAPART").is_ok() { (&[], &[]) } else { rider.stood() }).0[garment::BOX_WORDS..]) { let u = t.part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32) } from += part.own.len() } points(&far, &made, &theirs) };
+                        if f == from {
+                            let used = |s: &Shape| { let mut c = vec![0.0f32; s.names.len()]; s.hang.iter().flatten().for_each(|h| c[h.0 as usize] += h.1); let mut c: Vec<(u32, f32)> = s.names.iter().copied().zip(c).filter(|c| c.1 > 0.0).collect(); c.sort_by(|a, b| b.1.total_cmp(&a.1)); c };
+                            let mine = used(&v.shape);
+                            println!("FARS made {} | bones of the middle one {}, of this {}, not in the middle one {:?}, unknown {:?}", worst(&far.made, &v.shape.made, &far.tris), mine.len(), used(&far).len(), used(&far).iter().filter(|b| !mine.iter().any(|m| m.0 == b.0)).map(|b| (format!("{:08x}", b.0), b.1 as i32, slot(b.0).1.is_some())).collect::<Vec<_>>(), used(&far).iter().filter(|b| rest.whole(b.0).is_none()).count());
+                        }
+                        let up = rider.up().0;
+                        println!("FARS frame {} level {level}, {} points: game {} | fresh {} | old {}", f - from, far.made.len(), worst(&points(&far, &far.made, &theirs), &points(&v.shape, &v.shape.made, &{ let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); m }), &far.tris), worst(&of(&moved, up), &at[i], &far.tris), worst(&of(&past[past.len().saturating_sub(old + 1)], up), &at[i], &far.tris));
+                    }
+                }
+            }
             {
                 let m: Vec<Vec<V3>> = seen.iter().map(|v| { let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &v.shape.made, &m) }).collect();
                 film.push((at.clone(), m));
