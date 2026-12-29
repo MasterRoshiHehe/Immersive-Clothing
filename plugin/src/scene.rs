@@ -123,6 +123,11 @@ pub struct Target {
 }
 
 impl Target {
+    /// A point of the scene it follows.
+    pub fn on(&self) -> Option<usize> {
+        self.of.iter().find(|o| o.1 != [0.0; 3]).map(|o| o.0[0] as usize)
+    }
+
     /// Whether the way its points look is ours to say.
     pub fn looks(&self) -> bool {
         !self.hang.is_empty()
@@ -155,16 +160,57 @@ impl Target {
 
     /// `by`: how far each point of the scene went.
     pub fn pack(&self, by: impl Fn(usize) -> V3) -> (Vec<u64>, usize) {
+        self.pack_turned(by, &[], 0.0)
+    }
+
+    /// The same where cloth is turned over: a lining, a hem or a pleat that only follows would stay on the side it was made on
+    /// and come through. `made`: all clothes as made, `share`: how much of that turn.
+    pub fn pack_turned(&self, by: impl Fn(usize) -> V3, made: &[V3], share: f32) -> (Vec<u64>, usize) {
         let mut cut = 0;
         let mut out = Vec::with_capacity(BOX_WORDS + self.of.len());
         out.extend(self.part.header[0]);
         out.extend(self.of.iter().zip(&self.places).map(|(v, p)| {
             let at = *p + (0..3).fold(V3::ZERO, |a, k| if v.1[k] > 0.0 { a + by(v.0[k] as usize) * v.1[k] } else { a });
+            let at = if share > 0.0 { at + beside(*p, v, made, &by).unwrap_or(V3::ZERO) * share } else { at };
             let (q, edge) = self.part.packing.pack([at.x, at.y, at.z].map(f64::from));
             cut += usize::from(edge);
             q
         }));
         (out, cut)
+    }
+}
+
+/// What a point off the face it follows goes more than that face, for it is to stay on the same side of it.
+fn beside(p: V3, (on, share): &([u32; 3], [f32; 3]), made: &[V3], by: impl Fn(usize) -> V3) -> Option<V3> {
+    if on[0] == on[1] || *share == [0.0; 3] { return None }
+    let was = [*made.get(on[0] as usize)?, *made.get(on[1] as usize)?, *made.get(on[2] as usize)?];
+    let off = p - (was[0] * share[0] + was[1] * share[1] + was[2] * share[2]);
+    if off.norm() < 5e-5 { return None }
+    let is = [0, 1, 2].map(|k| was[k] + by(on[k] as usize));
+    let axes = |[a, b, c]: [V3; 3]| {
+        let (t, n) = (b - a, (b - a).cross(c - a));
+        (t.norm() > 1e-5 && n.norm() > 1e-9).then(|| { let (t, n) = (t.normalized(), n.normalized()); [t, n, n.cross(t)] })
+    };
+    let (a, b) = (axes(was)?, axes(is)?);
+    let turned = b[0] * off.dot(a[0]) + b[1] * off.dot(a[1]) + b[2] * off.dot(a[2]);
+    turned.is_finite().then(|| turned - off)
+}
+
+#[cfg(test)]
+mod beside {
+    use super::*;
+
+    #[test]
+    fn a_lining_stays_on_its_side_when_the_cloth_is_turned_over() {
+        let made = [v3(0.0, 0.0, 0.0), v3(0.02, 0.0, 0.0), v3(0.0, 0.0, 0.02)];
+        let of = ([0, 1, 2], [0.4, 0.3, 0.3]);
+        let p = v3(0.006, 0.004, 0.006);
+        // Half a turn around x: up is down, and what was in front is behind.
+        let by = |v: usize| V3 { z: -2.0 * made[v].z, ..V3::ZERO };
+        let more = beside(p, &of, &made, by).unwrap();
+        assert!((more - v3(0.0, -0.008, 0.0)).norm() < 1e-6, "{more:?}");
+        assert!(beside(p, &of, &made, |_| v3(0.0, 0.0, 0.3)).unwrap().norm() < 1e-6);
+        assert!(beside(p, &([0; 3], [1.0, 0.0, 0.0]), &made, by).is_none());
     }
 }
 
@@ -665,7 +711,7 @@ impl Scene {
             // Not those of a tight top, which counts as part of her: its points are not among these.
             let clothes: Vec<[u32; 3]> = all_tris.iter().filter(|t| t.iter().all(|v| (*v as usize) < made.len())).copied().collect();
             let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet)));
-            if let Some((n, room)) = s.as_ref().map(crate::sway::Sway::count) { said.push(format!("garment {g} swings: {n} points, {room:.1} cm of room under its hem, {kind:?}")) }
+            if let Some((n, room)) = s.as_ref().map(crate::sway::Sway::count) { said.push(format!("garment {g} swings: {n} points, {room:.1} cm of room under its hem{}, {kind:?}", s.as_ref().and_then(|s| s.lifts()).map_or(String::new(), |l| format!(", {l:.0} cm of it go up in a fall")))) }
             s
         }).collect();
         let hard = hard_of(&own, &made, &all_tris.iter().filter(|t| (t[0] as usize) < n).copied().collect::<Vec<_>>(), |v| held[v]);

@@ -610,6 +610,9 @@ fn main() {
         };
         let (mut free, mut used, mut waits, mut shown) = (0.0f32, -1i32, Vec::<(f32, std::sync::Arc<ogc_cloth::ride::Held>)>::new(), None::<std::sync::Arc<ogc_cloth::ride::Held>>);
         let mut rider = ogc_cloth::ride::Rider::default();
+        // FALL=m: from 6 frames after the first one shown she falls so far and stands again. HOP=m/s: she jumps up instead.
+        let mut falls = ogc_cloth::lift::Falls::default();
+        let high = |t: f32| { let t = (t - (var("FROM", 60.0) + 6.0) * dt).max(0.0); let hop = var("HOP", 0.0); if hop > 0.0 { (hop * t - 4.905 * t * t).max(0.0) } else { -(4.905 * t * t).min(var("FALL", 0.0)) } };
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
         let share = |t: f32| if turns { (1.0 - (t * var("WAYS_HZ", 1.8) * std::f32::consts::TAU).cos()) / 2.0 } else if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
         let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
@@ -650,6 +653,7 @@ fn main() {
                 let back = var("BACK", 1.0);
                 let k = f - back as i32;
                 let known: Vec<_> = (0..3).map(|i| (std::time::Duration::from_secs_f32(when(k) - when(k - i)), bones(&slots, &real(when(k - i))))).collect();
+                rider.fall = falls.next(Some(high(when(k))), when(k) - when(k - 1));
                 rider.ride(&s.rig, held, &ogc_cloth::foresee::foresee(&known, known[1].0.mul_f32(var("RPLUS", 2.0))), &told(when(k)), known[1].0.as_secs_f32())
             } else { let mut m = held.moved.clone(); m.resize(m.len() + s.rig.skin_made.len(), V3::ZERO); m };
             // HELDUP=n: once in n frames the meshes of the outer garment go a frame late, as when time runs out.
@@ -662,7 +666,7 @@ fn main() {
                 let mut from = 0;
                 if v.layer > 0 || v.shape.moves() { for part in v.shape.parts.iter().take(v.shape.main) {
                     let t = s.targets.iter().find(|t| t.part.at.points == part.at.points).unwrap();
-                    for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| if stale && v < s.rig.made.len() && v >= s.rig.from[s.rig.from.len() - 2] { was[v] } else { moved[v] }).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
+                    for (o, q) in made[from..].iter_mut().zip(&t.pack(|v| if stale && v < s.rig.made.len() && v >= s.rig.from[s.rig.from.len() - 2] { was[v] } else { moved[v] }).0[garment::BOX_WORDS..]) { let u = t.part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
                     from += part.own.len();
                 } }
                 made

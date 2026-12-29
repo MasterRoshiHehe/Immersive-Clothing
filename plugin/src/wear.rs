@@ -28,6 +28,7 @@ const HANDS: usize = 100;
 
 /// Room added to the box of a mesh. No point is moved further than `scene::MOST`.
 const MARGIN: f32 = 0.16;
+const LIFTED: f32 = 0.6;
 /// Whether that is done at all.
 pub static WIDE: AtomicBool = AtomicBool::new(true);
 
@@ -221,6 +222,14 @@ impl Part {
         Some(all[HEADER..].chunks_exact(8).map(|b| { let p = its.unpack(u64::from_le_bytes(b.try_into().unwrap())); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect())
     }
 
+    /// For what goes further than a contact ever moves it.
+    fn more_room(&mut self) {
+        if WIDE.load(Relaxed) {
+            self.packing = self.packing.wider(LIFTED);
+            self.header[0] = self.packing.header(self.header[1]);
+        }
+    }
+
     fn read(g: &Geometry, level: usize, all: &[u8]) -> Option<(Part, Vec<V3>)> {
         let p = g.streams.iter().find(|s| s.slot == POSITION).filter(|s| s.at as usize == HEADER && s.size == 8)?;
         let its = Packing::read(all.get(..HEADER)?)?;
@@ -410,14 +419,20 @@ pub fn find(pieces: &[Piece]) -> Vec<Found> {
 /// vi_body changes such a piece while it is worn, and for a moment the stream may be missing: what was hers once stays hers.
 fn hers(group: &[Found]) -> bool {
     static KNOWN: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
-    let all = || group.iter().flat_map(|f| f.models.iter().flat_map(|m| &m.geometries).map(|g| (f.at, g)));
-    let key = |f: &Found| (f.at, f.models.iter().flat_map(|m| &m.geometries).map(|g| g.count).sum());
-    let mut known = KNOWN.lock().unwrap();
-    if all().any(|(_, g)| g.streams.iter().any(|s| s.slot == SKIN_ONLY)) {
-        group.iter().map(key).for_each(|k| if !known.contains(&k) { known.push(k) });
-        return true;
+    let each: Vec<_> = group.iter().map(|f| {
+        let all = || f.models.iter().flat_map(|m| &m.geometries);
+        ((f.at, all().map(|g| g.count).sum()), all().any(|g| g.streams.iter().any(|s| s.slot == SKIN_ONLY)))
+    }).collect();
+    known_as_hers(&mut KNOWN.lock().unwrap(), &each)
+}
+
+/// Remembered is only what has the stream itself, never what came with it: while the game puts other clothes on, the word of
+/// a piece may lead to something that names every drawable she wears, and her jacket was taken for skin from then on.
+fn known_as_hers<K: PartialEq + Copy>(known: &mut Vec<K>, each: &[(K, bool)]) -> bool {
+    for (k, _) in each.iter().filter(|e| e.1) {
+        if !known.contains(k) { known.push(*k) }
     }
-    group.iter().any(|f| known.contains(&key(f)))
+    each.iter().any(|(k, _)| known.contains(k))
 }
 
 /// Whether a point as made is in front of the breasts.
@@ -475,7 +490,9 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.places.extend(s.places);
         }
         // What swings here does not also hang on the sheet.
-        let swings = crate::sway::kind(&shape).is_some();
+        let kind = crate::sway::kind(&shape);
+        let swings = kind.is_some();
+        if kind.is_some_and(|k| k.lifts) { shape.parts.iter_mut().for_each(Part::more_room) }
         if swings && !shape.chest {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, f32::MIN));
         } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
@@ -513,4 +530,19 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     }
     out.soon = soon;
     out
+}
+
+#[cfg(test)]
+mod hers {
+    use super::known_as_hers;
+
+    #[test]
+    fn a_jacket_read_together_with_her_skin_once_is_a_jacket_afterwards() {
+        let mut known = Vec::new();
+        assert!(!known_as_hers(&mut known, &[("jacket", false)]));
+        assert!(known_as_hers(&mut known, &[("skin", true), ("jacket", false), ("shoe", false)]));
+        assert!(!known_as_hers(&mut known, &[("jacket", false)]));
+        assert!(!known_as_hers(&mut known, &[("shoe", false)]));
+        assert!(known_as_hers(&mut known, &[("skin", false), ("skin from afar", false)]));
+    }
 }

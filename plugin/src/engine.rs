@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::lift::Falls;
 use crate::bones::{Made, Rest, Skeleton, Trs, check, records};
 use crate::foresee::foresee;
 use crate::garment::Piece;
@@ -79,6 +80,8 @@ pub struct Load {
     pub cut: usize,
     /// How often clothes were made in another size, the longest time that took in ms, and the last sizes that are not as made.
     pub sized: (u32, f32, Vec<f32>),
+    /// How fast she fell at most, m/s, and how far up a skirt went, 0 to 1.
+    pub fell: (f32, f32),
 }
 
 #[derive(Default)]
@@ -87,6 +90,8 @@ struct Desk {
     sources: Option<Vec<Source>>,
     /// The newest pose first, and whether it is still to be worked on.
     poses: VecDeque<(Instant, Vec<u8>)>,
+    /// How high she was with the newest one, in the world.
+    high: Option<f32>,
     /// How the skin was pressed with the newest one.
     press: Arc<Press>,
     new: bool,
@@ -248,11 +253,11 @@ impl Engine {
     }
 
     /// Leaves a pose. One that was not taken yet is out of date.
-    pub fn pose(&self, all: Vec<u8>, press: Arc<Press>) {
+    pub fn pose(&self, all: Vec<u8>, press: Arc<Press>, high: Option<f32>) {
         let mut d = self.0.desk();
         d.poses.truncate(KNOWN - 1);
         d.poses.push_front((Instant::now(), all));
-        d.press = press;
+        (d.press, d.high) = (press, high);
         (d.new, d.fresh) = (true, true);
         drop(d);
         self.0.bell.notify_all();
@@ -372,8 +377,9 @@ fn ride(s: &Shared) {
     let mut sources: Vec<Source> = Vec::new();
     let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
+    let (mut falls, mut before) = (Falls::default(), None::<Instant>);
     loop {
-        let (all, press, (round, held, set)) = {
+        let (all, press, high, (round, held, set)) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
@@ -383,7 +389,7 @@ fn ride(s: &Shared) {
                     sources = from.clone();
                 }
                 if !sources.is_empty() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
-                    break (d.poses.clone(), d.press.clone(), held);
+                    break (d.poses.clone(), d.press.clone(), d.high, held);
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -399,6 +405,8 @@ fn ride(s: &Shared) {
             if shown.is_none() { last = targets.iter().map(Scene::unmoved).collect() }
             (rider, trembling, far) = (Rider::default(), Trembling::default(), 0);
         }
+        let since = before.replace(all[0].0).map_or(1.0, |b| (all[0].0 - b).as_secs_f32());
+        rider.fall = falls.next(high, since);
         let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
         let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
@@ -409,7 +417,7 @@ fn ride(s: &Shared) {
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
         for (i, t) in targets.iter().enumerate().filter(|t| also_far || !t.1.part.far) {
-            let (q, c) = t.pack(|v| moved[v]);
+            let (q, c) = t.pack_turned(|v| moved[v], &rig.made, rig.turned_over(t.on(), rider.up()));
             cut += c;
             if t.part.differ(&q, &last[i], OFF) {
                 last[i].clone_from(&q);
@@ -433,6 +441,7 @@ fn ride(s: &Shared) {
         let l = &mut d.load;
         l.trembling.extend(trembles);
         l.pressed = if press.by.is_empty() { Some((0, 0.0)) } else { rig.say(&press) };
+        l.fell = (l.fell.0.max(rider.fall), l.fell.1.max(rider.up()));
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
     }
 }

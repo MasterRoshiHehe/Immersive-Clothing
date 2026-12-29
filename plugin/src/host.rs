@@ -30,6 +30,7 @@ const PEOPLE: usize = 0x0ABB_6918;
 const MODEL: usize = 0x20;
 const KIND: usize = 0x30;
 const PERSON: u8 = 3;
+const PLACE: usize = 0x70;
 /// In a model: its key, and the one of Lucia, as VICBBE has them (`MI_KEY64_OFF` and `LUCIA_MODEL_KEY`, GPL-3).
 const KEY: usize = 0x60;
 const LUCIA: u64 = 0x6B13_B6B4_3F95_9856;
@@ -37,6 +38,7 @@ const LUCIA: u64 = 0x6B13_B6B4_3F95_9856;
 /// Natives: the player's number, and what a person does with a phone (9 while it is out, below 0 without one).
 const PLAYER_NUMBER: u64 = 0x6471_F11F_F69D_8A77;
 const PHONE_STATE: u64 = 0xA056_7FFC_02A3_0D36;
+const IN_A_CAR: u64 = 0xE2DA_35F4_6685_4298;
 
 /// The loader's way to call the game's own script functions.
 struct Natives {
@@ -60,18 +62,35 @@ pub fn wait(ms: u32) {
     }
 }
 
+/// How high a person is in the world. Read as vi_body has it (`ENT_POS_OFF`).
+pub fn height(person: usize) -> Option<f32> {
+    read::<f32>(person + PLACE + 8).filter(|z| z.is_finite())
+}
+
 /// Script only: the state of the phone of the person played, above 0 while it is out. `None` when the game does not say.
 pub fn phone() -> Option<i32> {
+    let who = ask(PLAYER_NUMBER, &[]).filter(|w| w[0] != 0)?;
+    ask(PHONE_STATE, &who).map(|s| s[0] as u32 as i32)
+}
+
+/// Script only: whether the person played is in a car or on a bike. Also when the game does not say.
+pub fn rides() -> bool {
+    let is = || {
+        let who = ask(PLAYER_NUMBER, &[]).filter(|w| w[0] != 0)?;
+        ask(IN_A_CAR, &[who[0], who[1], 0, 0, 0])
+    };
+    is().is_none_or(|s| s[0] as u8 != 0)
+}
+
+fn ask(name: u64, with: &[u64]) -> Option<[u64; 2]> {
     let n = NATIVES.get()?;
     // A person's handle has two halves, and both have to be given.
-    let ask = |name: u64, with: &[u64]| unsafe {
+    unsafe {
         (n.begin)(name);
         with.iter().for_each(|v| (n.give)(*v));
         let to = (n.call)();
         if to.is_null() { None } else { Some([*to, *to.add(1)]) }
-    };
-    let who = ask(PLAYER_NUMBER, &[]).filter(|w| w[0] != 0)?;
-    ask(PHONE_STATE, &who).map(|s| s[0] as u32 as i32)
+    }
 }
 
 pub fn player() -> Option<usize> {

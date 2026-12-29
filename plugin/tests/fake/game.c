@@ -111,6 +111,8 @@ int main(int argc, char **argv) {
         if (who && (!other && at_ > .28 || other == 1 && at_ > .3 || other == 2 && at_ > .48)) { other++; if (other == 2) *(void **)(base + 0x0AB56E38) = figure; else { int m = 0; for (int i = 0; i < files; i++) m += memcmp(file_p[i], mem_p[i], len_p[i]) != 0; printf("%s: files with moved points: %d\n", other == 1 ? "first one played" : "other one played", m); } }
         QueryPerformanceCounter(&a); tick(); QueryPerformanceCounter(&z);
         double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (phone && ms > most_out) most_out = ms; if (ms > 1) slow++;
+        /* She falls 2.4 m every 4 s, and climbs up again. */
+        { double t = (GetTickCount64() - start) % 4000 / 1e3; *(float *)((u8 *)person + 0x78) = 100 - (t < .7 ? 4.9 * t * t : t < 1.7 ? 2.4 : 2.4 * (4 - t) / 2.3); }
         Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;
         if (!untied && !who && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
         if (!switched && GetTickCount64() > off) { switched = 1; int moved = 0; for (int i = 0; i < files; i++) moved += memcmp(file_p[i], mem_p[i], len_p[i]) != 0;

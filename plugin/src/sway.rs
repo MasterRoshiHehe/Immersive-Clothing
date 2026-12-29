@@ -12,6 +12,7 @@ use ogc::math::V3;
 use rayon::prelude::*;
 
 use crate::bones::Aff;
+use crate::lift::{Lift, Up};
 use crate::wear::Shape;
 
 /// How a kind of cloth swings.
@@ -26,12 +27,14 @@ pub struct Kind {
     pub from: Option<f32>,
     /// How soon below that it is wholly free.
     pub bend: f32,
+    /// Whether all of it goes up when she falls, see `lift`.
+    pub lifts: bool,
 }
 
 /// Stiff denim: a few cm, and quickly still again.
-const JACKET: Kind = Kind { often: 2.0, calm: 0.35, most: 0.045, from: Some(0.32), bend: 1.4 };
+const JACKET: Kind = Kind { often: 2.0, calm: 0.35, most: 0.045, from: Some(0.32), bend: 1.4, lifts: false };
 /// Light, in pleats.
-const SKIRT: Kind = Kind { often: 1.6, calm: 0.25, most: 0.060, from: None, bend: 1.2 };
+const SKIRT: Kind = Kind { often: 1.6, calm: 0.25, most: 0.060, from: None, bend: 1.2, lifts: true };
 const BELT: f32 = 0.05;
 
 /// Points and faces of the mesh worked with: jacketdenim_fr1_007 and skirtpencil_fr1_008.
@@ -93,6 +96,9 @@ pub struct Sway {
     kind: Kind,
     points: Vec<Point>,
     hers: Option<Hers>,
+    /// Its place among all clothes, and how it goes up.
+    mine: Range<usize>,
+    lift: Option<Lift>,
 }
 
 /// The skin under cloth that lies right over it, and which of her points that is made of. A leg comes forward under it and cloth
@@ -182,7 +188,7 @@ fn soft(x: f32) -> f32 {
 impl Sway {
     /// `mine`: its points in `made`. `tied`: how much a point is held by an arm, or by the game. `under`: all it lies over.
     pub fn new(kind: Kind, made: &[V3], mine: Range<usize>, tied: impl Fn(usize) -> f32 + Sync, under: &Body) -> Option<Sway> {
-        let loose: Vec<usize> = mine.filter(|v| tied(*v) < 0.99).collect();
+        let loose: Vec<usize> = mine.clone().filter(|v| tied(*v) < 0.99).collect();
         let (low, high) = loose.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(made[*v].z), a.1.max(made[*v].z)));
         let from = kind.from.unwrap_or(high - BELT);
         if from - low < 0.05 { return None }
@@ -201,7 +207,7 @@ impl Sway {
             loose.iter().zip(&near).filter(|(o, _)| (made[**o] - made[v]).norm2() < TOGETHER * TOGETHER).for_each(|(_, n)| { out += n.0; room = room.min(n.1) });
             Some(Point { v, free, out: out.normalized(), room })
         }).collect::<Vec<_>>();
-        (!points.is_empty()).then_some(Sway { kind, points, hers: None })
+        (!points.is_empty()).then_some(Sway { kind, points, hers: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len()) } else { None }, mine })
     }
 
     /// `skin`: all of hers as made, `body`: its faces without the arms. `made` and `tris`: of all clothes. `near`: of each mesh seen
@@ -247,6 +253,30 @@ impl Sway {
         o.clear(body, CLOSE, hang, |v| made[v] + was[v], |v, d| by[v] += d);
     }
 
+    /// Goes up with the air when she falls, last of all. `fall`: how fast, m/s. `made`, `hang` and `out` are of all clothes, and
+    /// `near` the same of each mesh seen from close by, with which points of `made` each of its points follows.
+    pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
+        let Some(l) = &self.lift else { return };
+        if !is_on() { x.1 = Up::default(); return }
+        // The air comes from below her: lying in it, a skirt stays where it is.
+        x.1.go(fall * l.upright(hang), dt.min(PAUSE));
+        if !x.1.is() { return }
+        let bent = l.bend(&x.1, hang);
+        let r = self.mine.clone();
+        bent.add(&made[r.clone()], |v| hang[r.start + v], &mut out[r.clone()]);
+        near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| bent.add(made, hang, out));
+    }
+
+    /// Whether this point is of a garment that goes up.
+    pub fn lifts_at(&self, v: usize) -> bool {
+        self.lift.is_some() && self.mine.contains(&v)
+    }
+
+    /// How long the part is that goes up, cm.
+    pub fn lifts(&self) -> Option<f32> {
+        self.lift.as_ref().map(Lift::long)
+    }
+
     /// How many of its points swing, and how many cm the middle one of the freest tenth may go in.
     pub fn count(&self) -> (usize, f32) {
         let mut r: Vec<f32> = self.points.iter().filter(|p| p.free > 0.8).map(|p| p.room * 100.0).collect();
@@ -257,7 +287,7 @@ impl Sway {
 
 /// One garment's swing: of each point how far it is from where it hangs, how fast that changes, where that was and how fast it went.
 #[derive(Default)]
-pub struct Swing(Vec<[V3; 4]>);
+pub struct Swing(Vec<[V3; 4]>, Up);
 
 /// What a spring makes of a way and a speed in `h` seconds, without any force: exact, so that it never runs away.
 fn spring(k: &Kind, h: f32) -> [f32; 4] {
@@ -268,6 +298,11 @@ fn spring(k: &Kind, h: f32) -> [f32; 4] {
 }
 
 impl Swing {
+    /// How far up it is, 0 to 1.
+    pub fn up(&self) -> f32 {
+        self.1.u
+    }
+
     /// `hang`: how each point hangs on its bones, `game`: where, `moved`: how far contact has it from there. Adds the ways, as made.
     pub fn go(&mut self, s: &Sway, hang: &[Aff], game: &[V3], moved: &[V3], dt: f32, out: &mut [V3]) {
         if !is_on() { self.0.clear(); return }

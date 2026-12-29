@@ -72,7 +72,7 @@ const WORTH: [f32; 2] = [1.05, 1.15];
 /// So far a sharp line on looser cloth may be let down.
 const DOWN: f32 = 0.001;
 /// A point of a piece in another size is no further than this from where it was made.
-const HOME: f32 = 0.3;
+const HOME: f32 = 1.0;
 /// So many cm2 torn or folded over are too much.
 const SPOILT: f32 = 60.0;
 /// Of a large garment this share of it, or a long coat would be let go for less than a bra.
@@ -402,6 +402,8 @@ pub struct Rider {
     turned: (Vec<Aff>, Vec<V3>),
     /// The last pose.
     pose: Vec<Trs>,
+    /// How fast she falls, m/s: to be told before each `ride`.
+    pub fall: f32,
     /// So many more poses after a cut every mesh gets its points, also the ones for far away.
     since: usize,
     /// By garment that swings.
@@ -515,7 +517,7 @@ impl Rider {
     pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
         if self.last.is_some() && crate::foresee::cut(&self.pose, pose) {
             // What was on its way in the old pose has no meaning in this one.
-            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, ..Rider::default() };
+            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, fall: self.fall, ..Rider::default() };
         }
         self.pose.clear();
         self.pose.extend_from_slice(pose);
@@ -556,11 +558,16 @@ impl Rider {
         rig.spare(&stand, &self.on, look, dt, &mut self.good, &mut out);
         // Not to be judged by that: cloth between an arm and her side is squeezed.
         rig.aside(&stand, &mut out);
-        rig.sway(&stand, held, dt, &mut self.swings, &mut out);
+        rig.sway(&stand, held, (dt, self.fall), &mut self.swings, &mut out);
         let turns = rig.turns(&stand, &out);
         rig.home(&stand, &mut out);
         self.turned = (stand.m, turns);
         out
+    }
+
+    /// How far up a skirt is, 0 to 1.
+    pub fn up(&self) -> f32 {
+        self.swings.iter().map(Swing::up).fold(0.0, f32::max)
     }
 
     /// Whether the camera cut a moment ago.
@@ -631,6 +638,11 @@ pub struct Stand {
 }
 
 impl Rig {
+    /// How much of its turn a mesh that follows point `v` is to take, when a skirt is this far up.
+    pub fn turned_over(&self, v: Option<usize>, up: f32) -> f32 {
+        if up > 0.0 && v.is_some_and(|v| self.sways.iter().any(|s| s.lifts_at(v))) { (up * 8.0).min(1.0) } else { 0.0 }
+    }
+
     pub fn stand(&self, pose: &[Trs], press: &Press) -> Stand {
         self.stand_with(pose, press, |s| self.dress(s))
     }
@@ -664,20 +676,40 @@ impl Rig {
     }
 
     /// Lets go what hangs free, last of all: whatever is worked out before would hold it where it was.
-    fn sway(&self, s: &Stand, held: &Held, dt: f32, swings: &mut Vec<Swing>, out: &mut [V3]) {
+    fn sway(&self, s: &Stand, held: &Held, (dt, fall): (f32, f32), swings: &mut Vec<Swing>, out: &mut [V3]) {
         if self.sways.is_empty() { return }
         swings.resize_with(self.sways.len(), Swing::default);
         let mut by = vec![V3::ZERO; self.made.len() + self.skin_made.len()];
-        self.sways.iter().zip(swings).for_each(|(w, x)| x.go(w, &s.hang, &s.game, &held.moved, dt, &mut by));
-        let hers: Vec<Option<Body>> = self.sways.iter().map(|w| w.clear(&s.hang, &s.bare, |v| self.made[v] + out[v], &mut by)).collect();
+        self.sways.iter().zip(swings.iter_mut()).for_each(|(w, x)| x.go(w, &s.hang, &s.game, &held.moved, dt, &mut by));
         out.iter_mut().zip(&by).for_each(|(o, b)| *o = *o + *b);
-        let mut from = by.len();
-        for (i, f) in self.fine.iter().enumerate() {
+        let n = by.len();
+        let mut from = n;
+        for f in &self.fine {
             f.of.iter().zip(&mut out[from..]).for_each(|(v, o)| *o = *o + at(&by, *v));
-            for (w, body) in self.sways.iter().zip(&hers) {
-                if let Some(body) = body { w.clear_near(i, body, |v| on_bones(&s.m, &f.hang[v]), &f.made, &mut out[from..from + f.made.len()]) }
-            }
             from += f.made.len();
+        }
+        // Going up comes before what keeps it off her: it leaves her thighs only little by little.
+        let (coarse, near) = out.split_at_mut(n);
+        for (w, x) in self.sways.iter().zip(swings) {
+            let mut rest = &mut *near;
+            let near = self.fine.iter().map(|f| {
+                let (mine, more) = std::mem::take(&mut rest).split_at_mut(f.made.len());
+                rest = more;
+                (f.made.as_slice(), f.of.first().map_or(usize::MAX, |o| o.0[0] as usize), Box::new(|v: usize| on_bones(&s.m, &f.hang[v])) as Box<dyn Fn(usize) -> Aff + Sync>, mine)
+            });
+            w.lift(x, fall, dt, &self.made, &s.hang, coarse, near);
+        }
+        let mut by = vec![V3::ZERO; n];
+        let hers: Vec<Option<Body>> = self.sways.iter().map(|w| w.clear(&s.hang, &s.bare, |v| self.made[v] + coarse[v], &mut by)).collect();
+        coarse.iter_mut().zip(&by).for_each(|(o, b)| *o = *o + *b);
+        let mut rest = near;
+        for (i, f) in self.fine.iter().enumerate() {
+            let (mine, more) = rest.split_at_mut(f.made.len());
+            rest = more;
+            f.of.iter().zip(&mut *mine).for_each(|(v, o)| *o = *o + at(&by, *v));
+            for (w, body) in self.sways.iter().zip(&hers) {
+                if let Some(body) = body { w.clear_near(i, body, |v| on_bones(&s.m, &f.hang[v]), &f.made, mine) }
+            }
         }
     }
 
