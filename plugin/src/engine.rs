@@ -289,8 +289,10 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
     s.desk().held = Some((0, Arc::new(scene.held()), set.clone()));
     let rider = s.clone();
     std::thread::spawn(move || guarded(&rider, || {
-        // One thread of its own: it must not wait for the solver's.
-        match rayon::ThreadPoolBuilder::new().num_threads(1).start_handler(|_| crate::calm()).build() {
+        // Threads of its own: it must not wait for the solver's. A sixth of what the machine has, at most four: with a jacket over
+        // a top one alone takes too long for a pose.
+        let own = std::thread::available_parallelism().map_or(1, |n| (n.get() / 6).clamp(1, 4));
+        match rayon::ThreadPoolBuilder::new().num_threads(own).start_handler(|_| crate::calm()).build() {
             Ok(one) => one.install(|| ride(&rider)),
             Err(e) => rider.desk().ready = Some(Err(format!("no thread: {e}"))),
         }

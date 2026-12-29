@@ -60,10 +60,26 @@ pub fn all(worn: &Worn) -> Vec<f32> {
 /// The pieces of `worn` in these sizes.
 pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
     let mut out = worn.clone();
-    if sizes.iter().all(|s| *s == 1.0) { return out }
+    let layers = crate::over::order(&worn.skin.iter().chain(&worn.cloth).collect::<Vec<_>>());
+    if sizes.iter().all(|s| *s == 1.0) && !layers.iter().any(|l| l.1) { return out }
     let trunk = worn.skin.iter().find(|s| s.trunk).map(|s| (Body::new(s.made.len(), &s.tris, &s.made), s));
-    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).filter(|s| *s.1 != 1.0).for_each(|(s, size)| resize(s, *size, trunk.as_ref()));
+    let outer = |i: usize| layers.iter().any(|l| *l == (i, true));
+    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).enumerate().filter(|(i, s)| *s.1 != 1.0 && !outer(*i)).for_each(|(_, (s, size))| resize(s, *size, trunk.as_ref()));
+    // From the inside outwards, each over what is there by then.
+    for (k, &(i, _)) in layers.iter().enumerate().filter(|l| l.1.1) {
+        let all: Vec<&Shape> = out.skin.iter().chain(&out.cloth).collect();
+        let under = layers[..k].iter().map(|l| all[l.0]).chain(worn.skin.iter().chain(&worn.cloth).filter(|s| s.trunk || !s.chest));
+        let way = crate::over::Way::new(all[i], sizes[i], under);
+        let s = out.skin.iter_mut().chain(&mut out.cloth).nth(i).unwrap();
+        s.own = put_over(&way, &mut s.made, &s.hang);
+        if let Some(n) = &mut s.near { n.own = put_over(&way, &mut n.made, &n.hang) }
+    }
     out
+}
+
+fn put_over(way: &crate::over::Way, made: &mut Vec<V3>, hang: &Hangs) -> Option<Own> {
+    let to: Vec<V3> = made.par_iter().with_min_len(512).map(|p| way.moved(*p)).collect();
+    (to != *made).then(|| (std::mem::replace(made, to), hang.clone()))
 }
 
 fn resize(s: &mut Shape, size: f32, her: Option<&(Body, &Shape)>) {
@@ -73,7 +89,10 @@ fn resize(s: &mut Shape, size: f32, her: Option<&(Body, &Shape)>) {
     }
     s.own = moved(&fit, &mut s.made, &s.tris, &mut s.hang);
     if let Some(n) = &mut s.near { n.own = moved(&fit, &mut n.made, &n.tris, &mut n.hang) }
-    let Some(her) = her else { return };
+    if let Some(her) = her { with_her(s, size, her) }
+}
+
+fn with_her(s: &mut Shape, size: f32, her: &(Body, &Shape)) {
     let share = ((1.0 - size) / 0.5).clamp(0.0, 1.0);
     if s.own.is_some() { s.with_her = goes_with_her(share, &s.made, &mut s.hang, &mut s.names, her) }
     if let Some(n) = s.near.as_mut().filter(|n| n.own.is_some()) { goes_with_her(share, &n.made, &mut n.hang, &mut n.names, her); }

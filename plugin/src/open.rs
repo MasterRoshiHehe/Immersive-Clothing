@@ -98,6 +98,8 @@ pub struct Open {
     /// Faces of what is below, by the number of the point there.
     below: Vec<[u32; 3]>,
     laid: Vec<bool>,
+    /// Worn over another top.
+    pub on_top: bool,
 }
 
 /// Whether a garment is open in front, by its shape as made.
@@ -137,8 +139,13 @@ impl Open {
         points.iter().for_each(|v| laid[*v as usize] = true);
         Some(Open {
             chest, piece, over: made.iter().map(|p| p.z - hills.at(p.x, p.y)).collect(), share: made.iter().map(share).collect(),
-            long: [1.0, -1.0].map(|side| (0..H).map(|j| hills.long(j, side, FROM, STEPS)).collect()), points, made, below, laid,
+            long: [1.0, -1.0].map(|side| (0..H).map(|j| hills.long(j, side, FROM, STEPS)).collect()), points, made, below, laid, on_top: false,
         })
+    }
+
+    pub fn on_top(mut self, is: bool) -> Open {
+        self.on_top = is;
+        self
     }
 
     pub fn is_laid(&self, v: usize) -> bool {
@@ -175,7 +182,7 @@ impl Open {
             }
             x
         }).collect();
-        self.points.iter().zip(&self.made).zip(&self.over).zip(&self.share).filter_map(|(((v, made), over), share)| {
+        let go: Vec<V3> = self.points.iter().zip(&self.made).zip(&self.over).zip(&self.share).map(|(((v, made), over), share)| {
             let (k, side) = if made.x < 0.0 { (1, -1.0) } else { (0, 1.0) };
             let p = seen(back.point(at(*v as usize)));
             let (s, y) = (((FROM - made.x.abs()) / CELL * FINE as f32).clamp(0.0, STEPS as f32 - 0.001), ((made.y - y_of(0)) / CELL).clamp(0.0, H as f32 - 1.001));
@@ -185,9 +192,9 @@ impl Open {
             let x = (on(j) * (1.0 - b) + on(j + 1) * b + (made.x.abs() - FROM).max(0.0)) * side;
             let to = V3 { x, y: made.y, z: hills.at(x, made.y) + over.max(OFF) };
             let d = (to - p) * *share;
-                let d = d.is_finite().then(|| d * (FARTHEST / d.norm().max(FARTHEST)))?;
-            Some((*v, m[self.chest].way(V3 { x: d.x, y: -d.z, z: d.y })))
-        }).collect()
+            if d.is_finite() { d * (FARTHEST / d.norm().max(FARTHEST)) } else { V3::ZERO }
+        }).collect();
+        go.into_iter().zip(&self.points).map(|(d, v)| (*v, m[self.chest].way(V3 { x: d.x, y: -d.z, z: d.y }))).collect()
     }
 }
 

@@ -426,7 +426,13 @@ fn main() {
             return;
         }
     }
-    let sizes = ogc_cloth::size::all(&worn);
+    let mut sizes = ogc_cloth::size::all(&worn);
+    // OSIZE=1.3: the size of what lies over another garment.
+    if let Ok(o) = std::env::var("OSIZE") {
+        let of = ogc_cloth::over::order(&worn.skin.iter().chain(&worn.cloth).collect::<Vec<_>>());
+        println!("layers {of:?}");
+        of.iter().filter(|l| l.1).for_each(|l| sizes[l.0] = o.parse().unwrap());
+    }
     let worn = ogc_cloth::size::sized(&worn, &sizes);
     let mut s = match scene::Scene::new(&worn, &rest, &Default::default()) { Ok(s) => s, Err(e) => { println!("NOTHING to do: {e}"); return } };
     s.said.iter().for_each(|s| println!("{s}"));
@@ -552,6 +558,7 @@ fn main() {
 
     let mut p = scene::params(var("IT", 3.0) as u32, var("PARTS", 4.0) as u32);
     if let Ok(mm) = std::env::var("BETWEEN") { let v = mm.parse::<f32>().unwrap() * 1e-3; (p.radii.rq, p.radii.between) = (v, v); }
+    ogc_cloth::sway::on(std::env::var("NOSWING").is_err());
     if std::env::var("CLOCK").is_ok() {
         // As in the running game: frames, updates that take their time, answers that are seen late. The body swings from the
         // first mark to the last one and back `HZ` times a second.
@@ -574,6 +581,19 @@ fn main() {
                 let v: Vec<f32> = v.split(' ').map(|v| v.parse::<f32>().unwrap() * 1e-3).collect();
                 let m = p[ribs].matrix().after(&ribs_made);
                 for k in 0..2 { let by = m.point(v3(if k == 0 { -v[0] } else { v[0] }, v[1], v[2])) - m.point(V3::ZERO); p.iter_mut().zip(&along).filter(|x| x.1[k] > 0.0).for_each(|(t, a)| t.t = t.t + by * if a[k] > var("PUSH_ALL", 9.0) { 1.0 } else { a[k] }); }
+            }
+            // GAIT=n: she walks at n steps a second, up and down, from side to side and turning, until STOP seconds; LEAN=deg: bent forward.
+            let (gait, stop) = (var("GAIT", 0.0), var("STOP", 1e9));
+            if gait > 0.0 || var("LEAN", 0.0) != 0.0 {
+                let w = t.min(stop) * gait * std::f32::consts::TAU;
+                let k = if t > stop { (1.0 - (t - stop) / 0.2).max(0.0) } else { 1.0 };
+                let (up, side, turn) = (0.018 * w.sin() * k, 0.02 * (w / 2.0).sin() * k, 0.12 * (w / 2.0 + 0.5).sin() * k);
+                let (s, c) = turn.sin_cos();
+                let (ls, lc) = (var("LEAN", 0.0).to_radians() * (t / 0.6).clamp(0.0, 1.0)).sin_cos();
+                let yaw = ogc_cloth::bones::Aff { m: [v3(c, s, 0.0), v3(-s, c, 0.0), v3(0.0, 0.0, 1.0)], t: v3(side, 0.0, up) };
+                let lean = ogc_cloth::bones::Aff { m: [v3(1.0, 0.0, 0.0), v3(0.0, lc, ls), v3(0.0, -ls, lc)], t: V3::ZERO };
+                let m = yaw.after(&lean);
+                p.iter_mut().for_each(|b| *b = Trs::of(&m.after(&b.matrix())));
             }
             if swing > 0.0 {
                 let w = t * var("RUN_HZ", 2.7) * std::f32::consts::TAU;

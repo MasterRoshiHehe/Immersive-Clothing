@@ -177,8 +177,9 @@ impl Look {
 
 impl Part {
     /// Takes the upper points from the game's sheet, to be moved by their bones and by us. `at`: its points as made.
-    fn take(&mut self, at: &[V3]) {
-        let mine: Vec<bool> = self.loose.iter().zip(at).map(|(l, p)| *l && p.z > TAKEN).collect();
+    /// `from`: the points above this.
+    fn take(&mut self, at: &[V3], from: f32) {
+        let mine: Vec<bool> = self.loose.iter().zip(at).map(|(l, p)| *l && p.z > from).collect();
         let Some(s) = self.at.streams.iter().find(|s| s.slot == 20 && s.size == 16 && mine.contains(&true)) else { return };
         let Some(own) = bytes(self.at.points + s.at as usize, 16 * self.at.count) else { return };
         let mut ours = own.clone();
@@ -473,8 +474,12 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
             shape.parts.extend(s.parts);
             shape.places.extend(s.places);
         }
-        if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
-            shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at));
+        // What swings here does not also hang on the sheet.
+        let swings = crate::sway::kind(&shape).is_some();
+        if swings && !shape.chest {
+            shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, f32::MIN));
+        } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
+            shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, TAKEN));
         }
         out.said.push(format!(
             "piece {i} at {:#x} (word {}): {is:?}, {} points, {} faces, {} meshes and {} that follow, {:.0}% on clothing bones, {:.0}% on body bones, {loose} moved by the game, {} of these taken{}{}",
@@ -502,7 +507,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     let mut chest: Vec<&mut Shape> = out.cloth.iter_mut().filter(|s| s.moves() || lies(s)).chain(out.skin.iter_mut().filter(|s| s.moves())).collect();
     let soon = chest.len() > 1 && chest.iter().any(|s| lies(s) && s.parts[..s.main].iter().any(|p| p.taken.is_none() && p.loose.iter().any(|l| *l)));
     if let [one] = chest.as_mut_slice() && lies(one) && one.parts.iter().all(|p| p.taken.is_none()) {
-        one.parts.iter_mut().zip(&one.places).for_each(|(p, at)| p.take(at));
+        let from = if crate::sway::kind(one).is_some() { f32::MIN } else { TAKEN };
+        one.parts.iter_mut().zip(&one.places).for_each(|(p, at)| p.take(at, from));
         if one.parts.iter().any(|p| p.taken.is_some()) { out.said.push("open over bare skin: its front is taken from the game's sheet".into()) }
     }
     out.soon = soon;

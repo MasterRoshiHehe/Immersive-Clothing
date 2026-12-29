@@ -15,11 +15,13 @@ pub struct Settings {
     pub wide: bool,
     /// Whether it rests while the phone is out.
     pub phone_rest: bool,
+    /// Whether what hangs free swings.
+    pub swing: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true, phone_rest: true }
+        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true, phone_rest: true, swing: true }
     }
 }
 
@@ -40,6 +42,8 @@ budget=0.3
 wide=1
 ; 1 rests while the phone is out: the clothes keep their shape and follow the body, nothing is worked out or sent.
 phone_rest=1
+; 1 lets free hanging cloth swing (a test: Baddie Cropped Denim Jacket and Pleated Mini Skirt only).
+swing=1
 ";
 
 impl Settings {
@@ -54,6 +58,7 @@ impl Settings {
                 "parts" => s.parts = v.clamp(1.0, 32.0) as u32,
                 "wide" => s.wide = v != 0.0,
                 "phone_rest" => s.phone_rest = v != 0.0,
+                "swing" => s.swing = v != 0.0,
                 "budget" => s.budget = v.clamp(0.05, 5.0),
                 _ => {}
             }

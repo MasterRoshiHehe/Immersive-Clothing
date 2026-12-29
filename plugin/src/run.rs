@@ -184,6 +184,7 @@ pub fn run() -> ! {
     let mut file = File::default();
     let mut settings = file.read(&folder).unwrap_or_default();
     crate::size::on(settings.enabled);
+    crate::sway::on(settings.swing);
     log.say(&format!("{settings:?}"));
     WIDE.store(settings.wide, Relaxed);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(settings.threads).start_handler(|_| crate::calm()).build();
@@ -281,6 +282,7 @@ pub fn run() -> ! {
                 log.say(&format!("{new:?}"));
                 settings = new;
                 crate::size::on(settings.enabled);
+                crate::sway::on(settings.swing);
                 WIDE.store(settings.wide, Relaxed);
                 refused.clear();
                 again = 0;
