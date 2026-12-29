@@ -54,6 +54,15 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 `cargo build --release --target x86_64-pc-windows-gnu` in `plugin`. `cargo test --release` in `ogc` and in `plugin` runs the tests. The scripts that need
 pieces of the game's own files are not included.
 
+## Settings for mods by others
+
+The version is the one it is played with. Others may work too. Close the game before you change an `.ini`.
+
+| Mod | What happens | Settings |
+|---|---|---|
+| [Leonida Outfitters](https://github.com/SirReborn/leonida-outfitters) (2.3.3, version Immersive) | Its clothes are kept off her body like any other. Some one-piece costumes still go wrong. | Nothing for this mod. For Immersive Bodies: `no_filler=0`, `wear_anything=0` and `hide_body=1` in `WardrobeStudio.ini` |
+| [OStimGTA](https://github.com/charleskleinman/OStimGTA) (5.8.0.1) | Its cloth fix and body physics work on the same hair, clothes and body. | In `OStimGTA.ini`: `enableBodyPhysics=false` and `hairClothFix=0` |
+
 ## Works together with
 
 - **[Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies)**: They work out together where cloth and skin meet, and how a top in another size fits. Immersive Clothing needs Immersive Bodies. Update both together.
