@@ -2,6 +2,12 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.21**: The skirt no longer tears into black shapes from a distance. What swings is a list you can add to (`physics.txt`).
+- **0.3.20**: All of the pleated skirt below its waistband swings, also from walking, stopping and turning.
+- **0.3.19**: The skirt goes all the way up in a fall, and sooner.
+- **0.3.18**: The skirt goes up when she falls. The jacket keeps its physics after a change of clothes.
+- **0.3.17**: Fixes 0.3.16, which stopped with a pleated skirt and a tight top.
+- **0.3.16**: Cloth physics on a denim jacket and a pleated skirt. A jacket no longer goes through the top under it. Faster with jackets. Broken, use a newer one.
 - **0.3.15**: The fit starts right after an outfit change.
 - **0.3.14**: Loose shirts hang freely again. Under short loose tops her skin shows. Needs Immersive Bodies build 80 or newer.
 - **0.3.13**: Slimmer bibs on overalls in small sizes. All points of a small top are taken along.

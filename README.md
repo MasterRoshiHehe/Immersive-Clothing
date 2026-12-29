@@ -16,6 +16,8 @@ whatever she wears.
 - Loose tops that end above the hips hang down from the breasts instead of folding in under them.
 - Buckles, rings and buttons keep their size.
 - **Top Size**: a worn top can be made smaller or bigger. The setting is in Immersive Bodies.
+- **Cloth physics** on two pieces so far: the pleated mini skirt swings with her steps and goes up when she falls, and the cropped denim jacket
+  moves like stiff denim. You can add more, see below.
 - Rests while the phone is out.
 
 The contact between skin and cloth is solved with [Offset Geometric Contact](https://doi.org/10.1145/3731205), a method from a
@@ -38,6 +40,20 @@ cost about three times as much.
 The first start writes `plugins\ogc-cloth\ogc-cloth.ini`, with every setting explained in it. `enabled=0` switches the mod off while you play and gives
 every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi`. The file keeps the mod's old name.
 
+## Cloth physics on more clothes
+
+Make a text file `plugins\ogc-cloth\physics.txt`. Each line is one piece, and the mod reads the file again within two seconds after you save it:
+
+```
+wear skirtpencil_fr1_008 1902 1781 pleats often=1.4 most=0.13
+wear jacketdenim_fr1_007 off
+```
+
+A line is the name of the piece, the number of points and faces of its middle mesh, a fabric (`pleats`, `denim`, `light`, `cotton` or `heavy`), and what
+should be different from that fabric. `off` stops a piece from swinging. Every key is explained in
+[plugin/src/physics.txt](plugin/src/physics.txt), the built-in list. Only `pleats` and `denim` have been seen in the game. `ogc-cloth.log` in the same folder
+says which clothes swing and which lines are wrong. `swing=0` in `ogc-cloth.ini` turns all of it off.
+
 ## Good to know
 
 - Only Lucia's clothes are changed. Jason keeps his as the game has them. After you switch
@@ -46,7 +62,8 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. That is rarer since 0.3.11, but it still happens.
-- 0.3.15 has not been played together with build 84 of Immersive Bodies yet.
+- 0.3.21 runs in the game without errors. Its fix for the skirt from a distance is not confirmed in play yet.
+- Don't use 0.3.16: it stops working with a pleated skirt and a tight top.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
 
 ## Build
@@ -76,7 +93,7 @@ The version is the one it is played with. Others may work too. Close the game be
 - [Immersive Hair Growth](https://github.com/MasterRoshiHehe/Immersive-Hair-Growth): hair that grows with time
 - [Immersive Gym Training](https://github.com/MasterRoshiHehe/Immersive-Gym-Training): each exercise trains its own muscles
 - [Immersive Needs](https://github.com/MasterRoshiHehe/Immersive-Needs): hunger and thirst
-- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, and a towel afterwards
+- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, her own spoken lines, and a towel afterwards
 - [Immersive Shop Hours](https://github.com/MasterRoshiHehe/Immersive-Shop-Hours): shops close at night
 - [Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel): a MODS tab in the game's own wheel
 - [Immersive Skate](https://github.com/MasterRoshiHehe/Immersive-Skate): Skate 3 skateboarding, with the board as a weapon too
