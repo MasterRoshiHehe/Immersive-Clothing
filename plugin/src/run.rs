@@ -478,7 +478,7 @@ impl Outfit {
             None => "; skin is pressed, but none of this outfit".into(),
         };
         let sized = if l.sized.0 == 0 { String::new() } else { format!("; {} times in another size, {:.0} ms at most, now {:.2?}", l.sized.0, l.sized.1, l.sized.2) };
-        let fell = if l.fell.0 < 1.0 { String::new() } else { format!("; she fell at up to {:.1} m/s, a skirt went {:.0}% up", l.fell.0, l.fell.1 * 100.0) };
+        let fell = if l.fell.0 < 1.0 { String::new() } else { format!("; she fell at up to {:.1} m/s, a skirt went {:.0}% up{}", l.fell.0, l.fell.1 * 100.0, l.falls.iter().map(|f| format!("\n  a fall: {:.2} s, {:.1} m, {:.1} m/s, hips {:.0}% upright at least, {} cuts, skirt {:.0}% up", f.took, f.far, f.fast, f.upright * 100.0, f.cuts, f.up * 100.0)).collect::<String>()) };
         log.say(&format!(
             "{} updates of {:.1} ms on average, {:.1} at most, taken along to {} poses in {:.2} ms each; {} contacts, {} points on a wrong side, {} at the edge of a box; \
              sent in {} frames, {} points, {:.3} ms of the game's time each, {:.3} at most ({} shown, {} written, ran {:.0}% of it); \

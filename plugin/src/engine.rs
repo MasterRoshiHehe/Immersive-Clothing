@@ -82,6 +82,21 @@ pub struct Load {
     pub sized: (u32, f32, Vec<f32>),
     /// How fast she fell at most, m/s, and how far up a skirt went, 0 to 1.
     pub fell: (f32, f32),
+    /// Each fall by itself.
+    pub falls: Vec<Fall>,
+}
+
+/// How long she fell, how far, how fast at most, how far over she leaned at most, how far up the skirt went, how often the pose
+/// jumped meanwhile, and the time since.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Fall {
+    pub took: f32,
+    pub far: f32,
+    pub fast: f32,
+    pub upright: f32,
+    pub up: f32,
+    pub cuts: usize,
+    since: f32,
 }
 
 #[derive(Default)]
@@ -377,6 +392,7 @@ fn ride(s: &Shared) {
     let mut sources: Vec<Source> = Vec::new();
     let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
+    let mut one: Option<Fall> = None;
     let (mut falls, mut before) = (Falls::default(), None::<Instant>);
     loop {
         let (all, press, high, (round, held, set)) = {
@@ -417,7 +433,7 @@ fn ride(s: &Shared) {
         let mut answer: Answer = Vec::new();
         let mut cut = 0;
         for (i, t) in targets.iter().enumerate().filter(|t| also_far || !t.1.part.far) {
-            let (q, c) = t.pack_turned(|v| moved[v], &rig.made, rig.turned_over(t.on(), rider.up()));
+            let (q, c) = t.pack_turned(|v| moved[v], &rig.made, rig.turned_over(t.on(), rider.up().0));
             cut += c;
             if t.part.differ(&q, &last[i], OFF) {
                 last[i].clone_from(&q);
@@ -441,7 +457,17 @@ fn ride(s: &Shared) {
         let l = &mut d.load;
         l.trembling.extend(trembles);
         l.pressed = if press.by.is_empty() { Some((0, 0.0)) } else { rig.say(&press) };
-        l.fell = (l.fell.0.max(rider.fall), l.fell.1.max(rider.up()));
+        let (up, upright) = rider.up();
+        l.fell = (l.fell.0.max(rider.fall), l.fell.1.max(up));
+        if rider.fall > 0.0 {
+            let f = one.get_or_insert(Fall { upright: 1.0, cuts: rider.cuts, ..Fall::default() });
+            (f.took, f.far, f.fast, f.upright, f.since) = (f.took + since, f.far + rider.fall * since, f.fast.max(rider.fall), f.upright.min(upright), 0.0);
+        }
+        // It may come up a little more after she stands.
+        if let Some(mut f) = one.take() {
+            (f.up, f.since) = (f.up.max(up), f.since + since);
+            if f.since < 0.3 { one = Some(f) } else if f.fast > 1.5 && l.falls.len() < 20 { f.cuts = rider.cuts - f.cuts.min(rider.cuts); l.falls.push(f) }
+        }
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
     }
 }

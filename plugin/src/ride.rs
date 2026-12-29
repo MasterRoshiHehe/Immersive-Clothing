@@ -404,6 +404,8 @@ pub struct Rider {
     pose: Vec<Trs>,
     /// How fast she falls, m/s: to be told before each `ride`.
     pub fall: f32,
+    /// How often everything began anew because the pose was all another.
+    pub cuts: usize,
     /// So many more poses after a cut every mesh gets its points, also the ones for far away.
     since: usize,
     /// By garment that swings.
@@ -517,7 +519,7 @@ impl Rider {
     pub fn ride(&mut self, rig: &Rig, held: &Arc<Held>, pose: &[Trs], press: &Press, dt: f32) -> Vec<V3> {
         if self.last.is_some() && crate::foresee::cut(&self.pose, pose) {
             // What was on its way in the old pose has no meaning in this one.
-            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, fall: self.fall, ..Rider::default() };
+            *self = Rider { frame: self.frame, good: std::mem::take(&mut self.good), on: std::mem::take(&mut self.on), ask: self.ask, look: self.look, since: SINCE, fall: self.fall, cuts: self.cuts + 1, swings: self.swings.iter().map(Swing::anew).collect(), ..Rider::default() };
         }
         self.pose.clear();
         self.pose.extend_from_slice(pose);
@@ -565,9 +567,9 @@ impl Rider {
         out
     }
 
-    /// How far up a skirt is, 0 to 1.
-    pub fn up(&self) -> f32 {
-        self.swings.iter().map(Swing::up).fold(0.0, f32::max)
+    /// How far up a skirt is, 0 to 1, and how upright her hips are.
+    pub fn up(&self) -> (f32, f32) {
+        self.swings.iter().map(Swing::up).fold((0.0, 0.0), |a, b| if b.0 > a.0 || a.1 == 0.0 { b } else { a })
     }
 
     /// Whether the camera cut a moment ago.

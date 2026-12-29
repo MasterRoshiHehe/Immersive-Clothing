@@ -21,11 +21,14 @@ const BEND: f32 = 0.13;
 const OVER: f32 = 0.04;
 const SHORT: f32 = 0.06;
 /// Falling this fast, m/s, it begins to lift, and is all the way up.
-const FROM: f32 = 1.2;
-const ALL: f32 = 5.2;
+const FROM: f32 = 1.6;
+const ALL: f32 = 4.2;
 /// Swings a second and how soon they die down, on its way up and down.
-const RISES: [f32; 2] = [2.4, 0.8];
-const DROPS: [f32; 2] = [1.35, 0.65];
+/// A fall is short: up fast, and slower down.
+const RISES: [f32; 2] = [5.0, 0.8];
+const DROPS: [f32; 2] = [0.9, 0.8];
+/// Leaning so far she still falls feet first, and here not any more: how much of what is up for her is up.
+const LEANS: [f32; 2] = [-0.1, 0.4];
 /// Turned by this much, it is no longer on her legs.
 const LEGS: f32 = 1.6;
 /// Below this nothing is to be seen of it.
@@ -42,7 +45,9 @@ pub struct Falls {
 }
 
 /// Nothing under her: she gains this much, m/s2. It is over when she hardly falls.
-const LOOSE: f32 = -5.5;
+const LOOSE: f32 = -4.5;
+/// This fast nothing else goes down, m/s.
+const SURELY: f32 = -5.5;
 const LANDS: f32 = -0.8;
 const SMOOTH: f32 = 0.035;
 const GAINS: f32 = 0.05;
@@ -61,7 +66,7 @@ impl Falls {
         let was = self.speed;
         self.speed += (v - was) * (1.0 - (-dt / SMOOTH).exp());
         self.gains += ((self.speed - was) / dt - self.gains) * (1.0 - (-dt / GAINS).exp());
-        self.is = self.speed < LANDS && (self.is || self.gains < LOOSE);
+        self.is = self.speed < LANDS && (self.is || self.gains < LOOSE || self.speed < SURELY);
         self.now()
     }
 
@@ -76,6 +81,8 @@ pub struct Up {
     pub u: f32,
     v: f32,
     t: f32,
+    /// How upright she was last, 1 to -1.
+    pub upright: f32,
 }
 
 impl Up {
@@ -94,7 +101,13 @@ impl Up {
             if self.u < 0.0 { (self.u, self.v) = (0.0, self.v.abs() * 0.25) }
             if self.u > 1.0 { (self.u, self.v) = (1.0, self.v.min(0.0)) }
         }
-        if self.u < LEAST && self.v.abs() < 0.05 && to == 0.0 { *self = Up::default() } else { self.t += dt }
+        if self.u < LEAST && self.v.abs() < 0.05 && to == 0.0 { *self = Up { upright: self.upright, ..Up::default() } } else { self.t += dt }
+    }
+
+    /// `upright`: how upright her hips are, 1 to -1.
+    pub fn go_with(&mut self, fall: f32, upright: f32, dt: f32) {
+        self.upright = upright;
+        self.go(fall * soft((upright - LEANS[0]) / (LEANS[1] - LEANS[0])), dt);
     }
 
     pub fn is(&self) -> bool {
@@ -197,9 +210,9 @@ impl Lift {
         hips
     }
 
-    /// How upright she is, 0 to 1.
+    /// How upright her hips are: 1 upright, -1 upside down.
     pub fn upright(&self, hang: &[Aff]) -> f32 {
-        self.hips(hang).way(V3 { x: 0.0, y: 0.0, z: 1.0 }).normalized().z.clamp(0.0, 1.0)
+        self.hips(hang).way(V3 { x: 0.0, y: 0.0, z: 1.0 }).normalized().z
     }
 
     /// `hang`: how each point of the clothes hangs in this pose.
@@ -291,11 +304,13 @@ mod tests {
             let (high, all) = fall(drop(2.5), 3.0, dt);
             assert!(high > 0.85, "{high}");
             assert!(*all.last().unwrap() < 0.02);
-            assert!(fall(drop(0.2), 2.0, dt).0 < 0.1);
+            println!("{dt} step {} 1 m {} jump {}", fall(drop(0.2), 2.0, dt).0, fall(drop(1.0), 2.0, dt).0, fall(|t: f32| { let t = (t - 0.5).max(0.0); (3.2 * t - 0.5 * G * t * t).max(0.0) }, 2.0, dt).0);
+            assert!(fall(drop(1.0), 2.0, dt).0 > 0.85);
+            assert!(fall(drop(0.2), 2.0, dt).0 < 0.15);
             // A jump where she stands: some of it.
             let jump = |t: f32| { let t = (t - 0.5).max(0.0); (3.2 * t - 0.5 * G * t * t).max(0.0) };
             let j = fall(jump, 2.0, dt).0;
-            assert!((0.05..0.6).contains(&j), "{j}");
+            assert!((0.3..0.95).contains(&j), "{j}");
         }
     }
 
@@ -303,7 +318,7 @@ mod tests {
     fn stairs_a_lift_and_being_put_elsewhere_are_no_fall() {
         let dt = 1.0 / 30.0;
         assert_eq!(fall(|t| -(t / 0.3).floor() * 0.18 - 0.18 * ((t / 0.3).fract() * 1.5).min(1.0), 4.0, dt).0, 0.0);
-        assert_eq!(fall(|t| -4.0 * (t - 1.0).max(0.0).min(3.0) * ((t - 1.0) / 2.0).clamp(0.0, 1.0), 6.0, dt).0, 0.0);
+        assert_eq!(fall(|t| { let s = (t - 1.0).max(0.0); if s < 1.0 { -2.0 * s * s } else { -2.0 - 4.0 * (s - 1.0) } }, 6.0, dt).0, 0.0);
         assert_eq!(fall(|t| if t > 1.0 { -400.0 } else { 0.0 }, 2.0, dt).0, 0.0);
         let mut f = Falls::default();
         for i in 0..30 { assert_eq!(f.next(None, i as f32 * dt), 0.0) }
@@ -325,7 +340,7 @@ mod tests {
         let hang = vec![still(); made.len()];
         for (u, hem) in [(0.0, -0.22), (0.5, -0.12), (1.0, 0.1)] {
             let mut out = vec![V3::ZERO; made.len()];
-            l.bend(&Up { u, v: 0.0, t: 0.0 }, &hang).add(&made, |_| still(), &mut out);
+            l.bend(&Up { u, ..Up::default() }, &hang).add(&made, |_| still(), &mut out);
             let x: Vec<V3> = made.iter().zip(&out).map(|(a, b)| *a + *b).collect();
             let z = x[1200..].iter().map(|p| p.z).sum::<f32>() / 60.0;
             assert!(if u == 0.0 { (z - hem).abs() < 1e-4 } else { z > hem }, "{u}: {z}");

@@ -258,8 +258,7 @@ impl Sway {
     pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
         let Some(l) = &self.lift else { return };
         if !is_on() { x.1 = Up::default(); return }
-        // The air comes from below her: lying in it, a skirt stays where it is.
-        x.1.go(fall * l.upright(hang), dt.min(PAUSE));
+        x.1.go_with(fall, l.upright(hang), dt.min(PAUSE));
         if !x.1.is() { return }
         let bent = l.bend(&x.1, hang);
         let r = self.mine.clone();
@@ -298,9 +297,14 @@ fn spring(k: &Kind, h: f32) -> [f32; 4] {
 }
 
 impl Swing {
-    /// How far up it is, 0 to 1.
-    pub fn up(&self) -> f32 {
-        self.1.u
+    /// How far up it is, 0 to 1, and how upright her hips are, 1 to -1.
+    pub fn up(&self) -> (f32, f32) {
+        (self.1.u, self.1.upright)
+    }
+
+    /// The same after a cut: only that is kept.
+    pub fn anew(&self) -> Swing {
+        Swing(Vec::new(), self.1)
     }
 
     /// `hang`: how each point hangs on its bones, `game`: where, `moved`: how far contact has it from there. Adds the ways, as made.
