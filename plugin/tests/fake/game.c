@@ -75,6 +75,9 @@ int main(int argc, char **argv) {
     screens[4] = (u64)list; *(short *)(screens + 5) = 1; *(void **)(base + 0x0999ABD8) = screens;
     person[4] = figure[4] = (u64)data; *((u8 *)person + 0x30) = *((u8 *)figure + 0x30) = 3; *(int *)((u8 *)person + 0x34) = *(int *)((u8 *)figure + 0x34) = 1;
     u8 *bo = base + 0x746E0; bo[0] = 0x48; bo[1] = 0xB8; *(void **)(bo + 2) = bone_of; bo[10] = 0xFF; bo[11] = 0xE0;
+    /* WHO=jason or lucia: who is played first; the other one, who wears the very same meshes, is played from 0.3 of the time on. */
+    u64 *data2 = room(4096); memcpy(data2, data, 4096); const char *who = getenv("WHO"); u64 lucia = 0x6B13B6B43F959856ull, jason = 0xFBF1DAE41545B75Dull; int other = 0;
+    data[12] = who && *who == 'j' ? jason : lucia; if (who) { data2[12] = data[12] == lucia ? jason : lucia; figure[4] = (u64)data2; }
     skel[0] = (u64)pose; skel[3] = (u64)data; skel[0x198 / 8] = (u64)data;
     ((int *)skel)[0x1D0 / 4] = own; ((int *)skel)[0x1D4 / 4] = ((int *)skel)[0x1D8 / 4] = all;
     for (int i = 0; i < n; i++) { if (i == n - 1) *(u8 **)(pieces + i * 0x50 + 48) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); *(u8 **)(pieces + i * 0x50 + 24) = load(argv[3 + 3 * i], atoi(argv[4 + 3 * i])) + atoi(argv[5 + 3 * i]); }
@@ -105,14 +108,16 @@ int main(int argc, char **argv) {
         /* TRIAL=0.35: Scroll Lock at that part of the time, held for TRIALMS (2500) ms. */
         static ULONGLONG tried; if (getenv("TRIAL") && !tried && at_ > atof(getenv("TRIAL"))) { tried = GetTickCount64(); keybd_event(0x91, 0, 0, 0); printf("%.1f s: trial\n", (GetTickCount64() - start) / 1e3); }
         if (tried > 1 && GetTickCount64() - tried > (getenv("TRIALMS") ? atoi(getenv("TRIALMS")) : 2500)) { tried = 1; keybd_event(0x91, 0, 2, 0); }
+        if (who && (!other && at_ > .28 || other == 1 && at_ > .3 || other == 2 && at_ > .48)) { other++; if (other == 2) *(void **)(base + 0x0AB56E38) = figure; else { int m = 0; for (int i = 0; i < files; i++) m += memcmp(file_p[i], mem_p[i], len_p[i]) != 0; printf("%s: files with moved points: %d\n", other == 1 ? "first one played" : "other one played", m); } }
         QueryPerformanceCounter(&a); tick(); QueryPerformanceCounter(&z);
         double ms = (z.QuadPart - a.QuadPart) * 1e3 / hz.QuadPart; sum += ms; ticks++; if (ms > most) most = ms; if (phone && ms > most_out) most_out = ms; if (ms > 1) slow++;
         Sleep(12); if (GetTickCount64() > half) *(int *)((u8 *)look + 0x28) = n;
-        if (!untied && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
+        if (!untied && !who && GetTickCount64() > start + atoi(argv[1]) * 350ull) { for (int i = 0; i < files; i++) { untie(file_p[i], len_p[i]); untied += untie(mem_p[i], len_p[i]); } printf("untied %d points\n", untied); untied |= 1 << 30; }
         if (!switched && GetTickCount64() > off) { switched = 1; int moved = 0; for (int i = 0; i < files; i++) moved += memcmp(file_p[i], mem_p[i], len_p[i]) != 0;
             printf("files with moved points before switching off: %d of %d\n", moved, files);
             FILE *f = fopen("ogc-cloth/ogc-cloth.ini", "w"); fprintf(f, "enabled=0\n"); fclose(f); } }
     int back = 0; for (int i = 0; i < files; i++) back += memcmp(file_p[i], mem_p[i], len_p[i]) == 0;
+    for (int i = 0; i < files; i++) { u64 f = 0, l = 0, k = 0; for (u64 o = 0; o < len_p[i]; o++) if (file_p[i][o] != mem_p[i][o]) { if (!k) f = o; l = o; k++; } if (k) printf("file %d at %llx: %llu bytes differ, %llu to %llu of %llu\n", i, (u64)mem_p[i], k, f, l, len_p[i]); }
     printf("after switching off, files with their own points: %d of %d\n", back, files);
     printf("the script's turn: %.3f ms on average, %.2f at most, %ld of %ld over 1 ms\n", sum / ticks, most, slow, ticks);
     printf("wrong native calls %d\n", wrong());

@@ -2,6 +2,7 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.9**: Only Lucia's clothes are changed. Jason and everybody else keep the clothes the game gives them. Tested outside the game only so far.
 - **0.3.8**: Cloth runs straight between the breasts. Loose tops hang free. Buckles and buttons keep their size.
 - **0.3.7**: Straps go straight down when a top gets smaller.
 - **0.3.6**: Small tops sit where they belong. A shirt no longer gets caught behind her arm.

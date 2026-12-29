@@ -196,6 +196,7 @@ pub fn run() -> ! {
     let mut press = Arc::default();
     let (mut phone, mut next_phone, mut asked) = (false, now, false);
     let mut trial: Option<Trial> = None;
+    let mut hers = None;
     loop {
         // While the phone is out nothing is worked out, written or sent: the clothes keep the shape they have and follow
         // the bones.
@@ -276,15 +277,20 @@ pub fn run() -> ! {
             for mut m in left.drain(..) {
                 renderer.into_iter().for_each(|r| m.give_back(r));
             }
+            let lucia = host::is_lucia(person);
+            if hers.replace(lucia) != Some(lucia) {
+                log.say(if lucia { "Lucia is played" } else { "somebody else than Lucia is played, their clothes are left as the game has them" });
+            }
+            let on = settings.enabled && lucia;
             let worn = pieces(person);
-            let stands = outfit.as_mut().is_some_and(|o| settings.enabled && o.worn == worn && o.still(&log));
+            let stands = outfit.as_mut().is_some_and(|o| on && o.worn == worn && o.still(&log));
             if !stands && let Some(mut o) = outfit.take() {
                 if o.running {
                     o.tell(&log, &mut cost);
                 }
                 renderer.into_iter().for_each(|r| o.meshes.iter_mut().for_each(|m| m.give_back(r)));
                 since = now;
-                again = if o.worn == worn && settings.enabled { again + 1 } else { 0 };
+                again = if o.worn == worn && on { again + 1 } else { 0 };
                 if again >= 6 {
                     log.say("started over too often, this outfit is left as it is");
                     refused.push(worn.clone());
@@ -295,7 +301,7 @@ pub fn run() -> ! {
             if look != seen {
                 (seen, since) = (look, now);
             } else if let Some((_, worn)) = &seen
-                && outfit.is_none() && settings.enabled && now - since > still && !refused.contains(worn)
+                && outfit.is_none() && on && now - since > still && !refused.contains(worn)
                 && let Some(at) = host::skeleton(person)
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {

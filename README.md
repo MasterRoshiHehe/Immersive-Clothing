@@ -40,7 +40,8 @@ every piece its own shape back. To remove the mod, delete `plugins\ogc-cloth.asi
 
 ## Good to know
 
-- Made for Lucia. **Not tested with Jason.**
+- Only Lucia's clothes are changed. Jason keeps his as the game has them (new in 0.3.9, so far tested outside the game only). After you switch
+  away from her, hers are put back in about 8 seconds.
 - Everybody who wears the same piece as she does shows the same change.
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.

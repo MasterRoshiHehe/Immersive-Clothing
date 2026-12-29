@@ -30,6 +30,9 @@ const PEOPLE: usize = 0x0ABB_6918;
 const MODEL: usize = 0x20;
 const KIND: usize = 0x30;
 const PERSON: u8 = 3;
+/// In a model: its key, and the one of Lucia, as VICBBE has them (`MI_KEY64_OFF` and `LUCIA_MODEL_KEY`, GPL-3).
+const KEY: usize = 0x60;
+const LUCIA: u64 = 0x6B13_B6B4_3F95_9856;
 
 /// Natives: the player's number, and what a person does with a phone (9 while it is out, below 0 without one).
 const PLAYER_NUMBER: u64 = 0x6471_F11F_F69D_8A77;
@@ -127,6 +130,11 @@ impl Figure {
     fn seen(&self) -> bool {
         read::<u32>(self.person + KIND + 4).is_some_and(|f| f & 1 != 0)
     }
+}
+
+/// Whether this person, or the figure that shows clothes, is Lucia. Everybody else keeps the clothes the game gives them.
+pub fn is_lucia(person: usize) -> bool {
+    pointer(person + MODEL).and_then(|m| read::<u64>(m + KEY)) == Some(LUCIA)
 }
 
 /// Script only.
