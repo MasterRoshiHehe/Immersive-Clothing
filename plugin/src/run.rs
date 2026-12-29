@@ -10,6 +10,7 @@ use crate::log::Log;
 use crate::mem::{bytes, read, write};
 use crate::renderer::Renderer;
 use crate::settings::File;
+use crate::lid::Lids;
 use crate::trial::Trial;
 use crate::wear::{Part, WIDE};
 
@@ -146,6 +147,7 @@ struct Outfit {
     whole: VecDeque<usize>,
     /// Bones by name with their slots.
     named: Vec<(u32, usize)>,
+    lids: Option<Lids>,
 }
 
 #[derive(Default)]
@@ -187,6 +189,7 @@ pub fn run() -> ! {
     let mut refused: Vec<Vec<Piece>> = Vec::new();
     let mut tried: Option<Vec<Piece>> = None;
     // Meshes that were left with our points in them. If they are still there later, they get their own back first.
+    let mut gone: Vec<Lids> = Vec::new();
     let mut left: Vec<Mesh> = Vec::new();
     let mut again = 0;
     let mut figure: Option<host::Figure> = None;
@@ -249,6 +252,7 @@ pub fn run() -> ! {
                 if o.running {
                     o.tell(&log, &mut cost);
                 }
+                gone.extend(o.lids);
                 left.extend(o.meshes.into_iter().filter(|m| m.ours || m.took || !m.lit.is_empty()));
             }
             let rest = if swapped || person.is_none() { QUIET } else if paused { STILL } else { Duration::ZERO };
@@ -276,6 +280,7 @@ pub fn run() -> ! {
                     Err(why) => { log.say(&format!("nothing is done with this runner: {why}")); loop { host::wait(60_000) } }
                 }
             }
+            gone.clear();
             for mut m in left.drain(..) {
                 renderer.into_iter().for_each(|r| m.give_back(r));
             }
@@ -308,15 +313,15 @@ pub fn run() -> ! {
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {
                 let engine = Engine::start(worn.clone(), s, pool.clone());
-                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new() });
+                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), lids: None });
             }
         }
 
         let (Some(o), Some(renderer)) = (&mut outfit, renderer) else { continue };
         if let Some(ready) = o.engine.ready() {
-            let said = ready.and_then(|r| { let said = r.said.join("\n  "); o.bind(r).map(|()| said) });
+            let said = ready.and_then(|mut r| { let (said, lids) = (r.said.join("\n  "), std::mem::take(&mut r.lids)); o.bind(r).map(|()| (said, lids)) });
             match said {
-                Ok(said) => { log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
+                Ok((mut said, lids)) => { o.lids = None; if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
                 Err(why) if figure.is_some() && !o.running && tried.as_ref() != Some(&o.worn) => {
                     log.say(&format!("once more in a moment\n  {why}"));
                     (tried, since) = (Some(o.worn.clone()), now + ONCE_MORE);
@@ -345,6 +350,7 @@ pub fn run() -> ! {
         }
         if o.shown < WHOLE.len() && now - o.since > WHOLE[o.shown] {
             o.shown += 1;
+            o.lids.iter().for_each(|l| { l.show(); });
             o.whole = (0..o.meshes.len()).collect();
         }
         // The meshes seen from close by all go in the same frame, or one garment would be a frame behind the other and

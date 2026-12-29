@@ -22,7 +22,7 @@ pub fn holes(b: &[u8], made: &[V3]) -> Option<Vec<(usize, u32, u32)>> {
 }
 
 /// `b` with those words, `ours` or its own. `None` when something else than one of the two is there: then it is not that list any more.
-fn with(mut b: Vec<u8>, words: &[(usize, u32, u32)], ours: bool) -> Option<Vec<u8>> {
+pub(crate) fn with(mut b: Vec<u8>, words: &[(usize, u32, u32)], ours: bool) -> Option<Vec<u8>> {
     for (at, was, new) in words {
         let w = b.get_mut(*at..at + 4)?;
         if ![*was, *new].contains(&u32::from_le_bytes(w.try_into().ok()?)) { return None }
@@ -33,6 +33,8 @@ fn with(mut b: Vec<u8>, words: &[(usize, u32, u32)], ours: bool) -> Option<Vec<u
 
 #[cfg(windows)]
 pub use live::Trial;
+#[cfg(windows)]
+pub(crate) use live::set;
 
 #[cfg(windows)]
 mod live {
@@ -59,6 +61,13 @@ mod live {
         read::<usize>(g.at + 0x40).and_then(read::<usize>).and_then(|l| read::<usize>(l + 0x18)) == Some(g.meshlets)
     }
 
+    /// `None`: it is gone, and nothing of ours in it. `Some(false)`: it could not be written.
+    pub(crate) fn set((g, words): &(Geometry, Vec<(usize, u32, u32)>), ours: bool, renderer: Renderer) -> Option<bool> {
+        let b = Some(g).filter(|g| there(g)).and_then(|g| bytes(g.meshlets, g.meshlets_len)).and_then(|b| with(b, words, ours))?;
+        let (from, to) = (words[0].0, words[words.len() - 1].0 + 4);
+        Some(write(g.meshlets + from, &b[from..to]) && renderer.show(host::base(), g.meshlets, g.meshlets_len))
+    }
+
     impl Trial {
         /// `parts`: the meshes of what is worn, for every distance.
         pub fn start<'a>(parts: impl Iterator<Item = &'a Part>, renderer: Renderer, log: &Log) -> Option<Trial> {
@@ -71,16 +80,9 @@ mod live {
             let inside = meshes.iter().filter(|m| renderer.holds(host::base(), m.0.meshlets, m.0.meshlets_len)).count();
             // From here on whatever happens leads to `drop`.
             let t = Trial { meshes, renderer, until: Instant::now() + LONG };
-            let done = t.meshes.iter().filter(|m| t.set(m, true) == Some(true)).count();
+            let done = t.meshes.iter().filter(|m| set(m, true, t.renderer) == Some(true)).count();
             log.say(&format!("trial of changed faces: {count} faces of {} meshes left out for {} s, {done} written, {inside} in the memory the runner watches", t.meshes.len(), LONG.as_secs()));
             Some(t)
-        }
-
-        /// `None`: it is gone, and nothing of ours in it. `Some(false)`: it could not be written.
-        fn set(&self, (g, words): &(Geometry, Vec<(usize, u32, u32)>), ours: bool) -> Option<bool> {
-            let b = Some(g).filter(|g| there(g)).and_then(|g| bytes(g.meshlets, g.meshlets_len)).and_then(|b| with(b, words, ours))?;
-            let (from, to) = (words[0].0, words[words.len() - 1].0 + 4);
-            Some(write(g.meshlets + from, &b[from..to]) && self.renderer.show(host::base(), g.meshlets, g.meshlets_len))
         }
 
         /// Once a frame. `end`: at once. `false`: over, all is as it was.
@@ -89,7 +91,7 @@ mod live {
             if !end && now < self.until { return true }
             let mut meshes = std::mem::take(&mut self.meshes);
             let all = meshes.len();
-            meshes.retain(|m| self.set(m, false) == Some(false));
+            meshes.retain(|m| set(m, false, self.renderer) == Some(false));
             self.meshes = meshes;
             if self.meshes.is_empty() { log.say(&format!("trial of changed faces: over, {all} meshes put back")); return false }
             if now > self.until + TRY { log.say(&format!("trial of changed faces: {} meshes could not be put back", self.meshes.len())); self.meshes.clear(); return false }
@@ -99,7 +101,7 @@ mod live {
 
     impl Drop for Trial {
         fn drop(&mut self) {
-            self.meshes.iter().for_each(|m| { self.set(m, false); });
+            self.meshes.iter().for_each(|m| { set(m, false, self.renderer); });
         }
     }
 }

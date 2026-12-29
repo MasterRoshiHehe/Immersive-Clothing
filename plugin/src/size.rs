@@ -16,17 +16,6 @@ const LAY: f32 = 0.015;
 const WITH_HER: [f32; 6] = [0.06, 0.12, 0.34, 0.41, 0.95, 1.48];
 /// Cloth so far off her does so fully, and from there on less, to not at all.
 const OFF_HER: [f32; 2] = [0.030, 0.070];
-/// A shirt whose hem is this high closes below her breasts, from none to all of it: a longer one can't be looked up into.
-const SHORT: [f32; 2] = [0.0, 0.060];
-/// Up to the first height all of it, from the second on nothing. Round to her back less and less.
-const UNDER: [f32; 2] = [0.205, 0.255];
-/// Up to this height, as made, such a shirt goes in under the breasts: at half its size, and as made.
-const IN_UNDER: [f32; 2] = [0.165, 0.215];
-const ROUND: [f32; 2] = [1.30, 1.90];
-/// It lies this far off her there, and what was further off so much of that more. Skin is looked for this far away.
-const LIES: f32 = 0.005;
-const CLOSE: f32 = 0.20;
-const FROM_HER: f32 = 0.090;
 /// Sizes closer than this are the same.
 pub const SAME: f32 = 0.004;
 
@@ -71,14 +60,9 @@ pub fn all(worn: &Worn) -> Vec<f32> {
 /// The pieces of `worn` in these sizes.
 pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
     let mut out = worn.clone();
+    if sizes.iter().all(|s| *s == 1.0) { return out }
     let trunk = worn.skin.iter().find(|s| s.trunk).map(|s| (Body::new(s.made.len(), &s.tris, &s.made), s));
-    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).for_each(|(s, size)| {
-        let closes = if s.trunk { 0.0 } else { closes_below(s) };
-        if *size != 1.0 { resize(s, *size, trunk.as_ref()) }
-        // Small, it lies on breasts that are pressed lower: more of it has to stay in front of them.
-        s.closes = [closes, IN_UNDER[0] + (IN_UNDER[1] - IN_UNDER[0]) * ((size - 0.5) / 0.5).clamp(0.0, 1.0)];
-        if let Some(her) = trunk.as_ref().filter(|_| closes > 0.0) { close_below(closes, s, her) }
-    });
+    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).filter(|s| *s.1 != 1.0).for_each(|(s, size)| resize(s, *size, trunk.as_ref()));
     out
 }
 
@@ -98,7 +82,8 @@ fn resize(s: &mut Shape, size: f32, her: Option<&(Body, &Shape)>) {
 /// A small top goes where her breasts go: its cloth there hangs on the bones of the skin under it, by `share`. On its
 /// own bones it would stay out in front when they are pushed in, and let them through when they swing. Gives how much each point does.
 fn goes_with_her(share: f32, made: &[V3], hang: &mut Hangs, names: &mut Vec<u32>, (body, skin): &(Body, &Shape)) -> Vec<f32> {
-    let its = names_of(skin, names);
+    let soft = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    let its: Vec<u16> = skin.names.iter().map(|n| names.iter().position(|m| m == n).unwrap_or_else(|| { names.push(*n); names.len() - 1 }) as u16).collect();
     hang.par_iter_mut().zip(made).with_min_len(64).map(|(h, p)| {
         let turn = p.x.abs().atan2(-p.y);
         let here = share * soft(WITH_HER[0], WITH_HER[1], p.z) * (1.0 - soft(WITH_HER[2], WITH_HER[3], p.z)) * (1.0 - soft(WITH_HER[4], WITH_HER[5], turn));
@@ -106,62 +91,10 @@ fn goes_with_her(share: f32, made: &[V3], hang: &mut Hangs, names: &mut Vec<u32>
         let Some((t, w)) = body.on(*p, OFF_HER[1]) else { return 0.0 };
         let there = t.iter().zip(w).fold(V3::ZERO, |a, (v, w)| a + skin.made[*v as usize] * w);
         let here = here * (1.0 - soft(OFF_HER[0], OFF_HER[1], (there - *p).norm()));
-        *h = mixed([*h, under(skin, &its, t, w), *h], [1.0 - here, here, 0.0]);
+        let under = mixed(t.map(|v| skin.hang[v as usize]), w).map(|h| if h.1 > 0.0 { (its[h.0 as usize], h.1) } else { (0, 0.0) });
+        *h = mixed([*h, under, *h], [1.0 - here, here, 0.0]);
         here
     }).collect()
-}
-
-/// How much a shirt that ends under her breasts is to close there, 0 to 1. A large breast carries its front out, away from her
-/// ribs, and one looked up into it: at the inside of its hem and at the skin over that.
-fn closes_below(s: &Shape) -> f32 {
-    if s.across != Some(true) { return 0.0 }
-    let points: Vec<[f32; 3]> = s.made.iter().map(|p| [p.x, p.y, p.z]).collect();
-    let fit = Fit::new(&points, &s.tris, 0.5);
-    if fit.snug <= 0.0 || fit.hem > UNDER[1] { return 0.0 }
-    ((fit.hem - SHORT[0]) / (SHORT[1] - SHORT[0])).clamp(0.0, 1.0)
-}
-
-/// Below the breasts such a shirt lies on her, on the bones of the skin there, whatever its size.
-fn close_below(share: f32, s: &mut Shape, (body, skin): &(Body, &Shape)) {
-    let lay = |made: &mut Vec<V3>, hang: &mut Hangs, names: &mut Vec<u32>, own: &mut Option<Own>| -> Vec<f32> {
-        let was = (made.clone(), hang.clone());
-        let its = names_of(skin, names);
-        let much: Vec<f32> = made.par_iter_mut().zip(&mut *hang).with_min_len(64).map(|(p, h)| {
-            let turn = p.x.abs().atan2(-p.y);
-            let here = share * (1.0 - soft(UNDER[0], UNDER[1], p.z)) * (1.0 - soft(ROUND[0], ROUND[1], turn));
-            if here <= 0.0 { return 0.0 }
-            let Some((t, w)) = body.on(*p, FROM_HER) else { return 0.0 };
-            let there = t.iter().zip(w).fold(V3::ZERO, |a, (v, w)| a + skin.made[*v as usize] * w);
-            let off = *p - there;
-            let far = off.norm();
-            // What is inside of it stays inside, only closer.
-            if far > LIES && body.nearest(*p, FROM_HER).is_some_and(|n| off.dot(n.1) > 0.0) {
-                *p = there + off * (1.0 + ((LIES + (far - LIES) * CLOSE) / far - 1.0) * here);
-            }
-            *h = mixed([*h, under(skin, &its, t, w), *h], [1.0 - here, here, 0.0]);
-            here
-        }).collect();
-        if own.is_none() && much.iter().any(|m| *m > 0.0) { *own = Some(was) }
-        much
-    };
-    let much = lay(&mut s.made, &mut s.hang, &mut s.names, &mut s.own);
-    if s.with_her.is_empty() { s.with_her = much } else { s.with_her.iter_mut().zip(much).for_each(|(a, b)| *a = 1.0 - (1.0 - *a) * (1.0 - b)) }
-    if let Some(n) = &mut s.near { lay(&mut n.made, &mut n.hang, &mut n.names, &mut n.own); }
-}
-
-fn soft(from: f32, to: f32, x: f32) -> f32 {
-    let x = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
-/// The numbers her bones have among `names`, which gets those it lacks.
-fn names_of(skin: &Shape, names: &mut Vec<u32>) -> Vec<u16> {
-    skin.names.iter().map(|n| names.iter().position(|m| m == n).unwrap_or_else(|| { names.push(*n); names.len() - 1 }) as u16).collect()
-}
-
-/// The bones of a place on her skin, by those numbers.
-fn under(skin: &Shape, its: &[u16], t: [u32; 3], w: [f32; 3]) -> [(u16, f32); 8] {
-    mixed(t.map(|v| skin.hang[v as usize]), w).map(|h| if h.1 > 0.0 { (its[h.0 as usize], h.1) } else { (0, 0.0) })
 }
 
 /// Moves the points, and hangs each on the bones of the cloth that lay where it comes to lie. What it was before, if any moved.

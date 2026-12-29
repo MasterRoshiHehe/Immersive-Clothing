@@ -571,7 +571,7 @@ impl Scene {
             let near = s.near.as_ref().filter(|_| s.across.is_some() || s.chest).map(|near| (near, weld(&near.made, &near.tris)));
             let mut all = follow(s, &names, w, laid, range.start as u32, layer, near.as_ref().map(|n| &n.1));
             if let Some(a) = s.across {
-                of.push((range.clone(), pieces.len(), s.closes));
+                of.push((range.clone(), pieces.len()));
                 pieces.push((s.drawables.clone(), a));
             }
             if let Some((near, own)) = near {
@@ -582,7 +582,7 @@ impl Scene {
                 // A bone only the near one has: it goes with the others as before.
                 let known = hang.iter().flatten().all(|h| h.1 == 0.0 || h.0 != u16::MAX);
                 let hang: Hang = hang.iter().map(|h| h.map(|h| if h.0 == u16::MAX { (0, 0.0) } else { h })).collect();
-                let tent = chest_at.filter(|_| known && s.across.is_some()).map(|c| Tent::new(c, &made, &own.tris, &[(0..made.len(), pieces.len() - 1, s.closes)]));
+                let tent = chest_at.filter(|_| known && s.across.is_some()).map(|c| Tent::new(c, &made, &own.tris, &[(0..made.len(), pieces.len() - 1)]));
                 for (k, t) in all.iter_mut().enumerate().filter(|t| near.parts.contains(&t.0)) {
                     let _ = k;
                     t.of.iter_mut().filter(|v| v.1 != STAYS.1).for_each(|v| v.0 = v.0.map(|v| v + total as u32));
@@ -634,7 +634,7 @@ impl Scene {
         // Open jackets and shirts hang as they like. What lies over the breasts and what is worn on the skin lies on.
         let mut held = vec![false; all_made.len()];
         firm.iter().for_each(|f: &Firm| f.stay_put().for_each(|v| held[v] = true));
-        let edges = if cfg!(not(windows)) && std::env::var("NOEDGE").is_ok() { Vec::new() } else { of.iter().zip(&pieces).filter(|(o, p)| p.1 || o.0.start >= n).filter_map(|((range, piece, _), _)| {
+        let edges = if cfg!(not(windows)) && std::env::var("NOEDGE").is_ok() { Vec::new() } else { of.iter().zip(&pieces).filter(|(o, p)| p.1 || o.0.start >= n).filter_map(|((range, piece), _)| {
             let tris: Vec<[u32; 3]> = all_tris.iter().filter(|t| range.contains(&(t[0] as usize))).copied().collect();
             Edge::new(&all_made, &tris, n, &sleeved(&trunk, &[(&all_made, &tris)]), Some(*piece), range.start >= n, &held)
         }).collect() };

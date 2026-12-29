@@ -65,7 +65,7 @@ const DOWN_TO: f32 = 0.060;
 /// Such a top that ends between the first and the breasts gets shorter from below: up to the third, and no more than the fourth.
 /// One that ends lower than the second does it less and less. The way is taken from the cloth up to `SHRINKS`.
 const SHORT: [f32; 2] = [0.0, 0.060];
-const HEM: f32 = 0.150;
+const HEM: f32 = 0.196;
 const HEM_MOST: f32 = 0.085;
 const SHRINKS: f32 = 0.360;
 const KEEPS_LONG: f32 = 0.62;
@@ -216,6 +216,17 @@ fn hem(points: &[V], faces: &[[u32; 3]]) -> f32 {
     low.sort_unstable_by(f32::total_cmp);
     low[ACROSS / 2]
 }
+
+/// Short tops as the game has them are closed on the inside, by faces that run from the hem to the middle of her body. How high
+/// the hem is of one that has such a lid. It lies between `LID` below and above that.
+pub fn lid(points: &[V], faces: &[[u32; 3]]) -> Option<f32> {
+    const SMALLEST: f32 = 0.5;
+    let fit = Fit::new(points, faces, SMALLEST);
+    let inmost = |p: &V| p[0].abs() < 0.05 && (p[1] + 0.02).abs() < 0.045 && (fit.hem - LID[0]..fit.hem + LID[1]).contains(&p[2]);
+    (fit.snug > 0.0 && (0.0..0.300).contains(&fit.hem) && points.iter().any(inmost)).then_some(fit.hem)
+}
+
+pub const LID: [f32; 2] = [0.040, 0.100];
 
 /// What a garment covers of her breasts: rows every 5 mm of height, parts of a breast's width, for each side.
 struct Over([[[bool; Over::PARTS]; 2]; Over::ROWS]);
@@ -512,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_short_shirt_gets_shorter_from_below_and_lies_on_her_there() {
-        for (from, up) in [(0.11, 0.035), (0.07, 0.05), (-0.05, 0.0)] {
+        for (from, up) in [(0.11, 0.05), (0.07, 0.05), (-0.05, 0.0)] {
             let (p, f) = top(from, 0.42, false);
             // It hangs 25 mm off her.
             let p: Vec<V> = p.iter().map(|q| { let (t, r) = polar(*q); [(r + 0.021) * t.sin(), LINE - (r + 0.021) * t.cos(), q[2]] }).collect();

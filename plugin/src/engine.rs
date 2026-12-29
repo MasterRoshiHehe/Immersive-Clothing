@@ -45,6 +45,8 @@ pub struct Ready {
     pub made: HashMap<u32, Made>,
     /// With the slopes that go with our words for the way the points look.
     pub parts: Vec<(Part, Option<Vec<u8>>)>,
+    /// The lids of short tops, not to be drawn.
+    pub lids: Vec<(crate::garment::Geometry, crate::lid::Words)>,
     pub said: Vec<String>,
 }
 
@@ -277,7 +279,7 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton) {
     said.append(&mut scene.said);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), said,
+        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), said,
     }));
     let (names, meshes): (Vec<u32>, Vec<usize>) = (scene.names.clone(), set.targets.iter().map(|t| t.part.at.points).collect());
     let mut set = Arc::new(set);

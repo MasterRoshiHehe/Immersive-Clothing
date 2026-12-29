@@ -667,7 +667,9 @@ fn main() {
             if let Ok(to) = std::env::var("OUT").map(|o| if every > 0 { let o = format!("{o}/{}", f - from); let _ = std::fs::create_dir_all(&o); o } else { o }) && (f + 1 == from + frames || every > 0 && (f - from) % every == 0) { let (now, game) = film.last().unwrap(); for (i, v) in seen.iter().enumerate() {
                 let mut b: Vec<u8> = [now[i].len() as u32, v.shape.tris.len() as u32].iter().flat_map(|n| n.to_le_bytes()).collect();
                 b.extend([&now[i], &game[i], &v.shape.made, &shapes[i]].iter().flat_map(|p| p.iter()).flat_map(|p| [p.x, p.y, p.z]).flat_map(f32::to_le_bytes));
-                b.extend(v.shape.tris.iter().flatten().flat_map(|n| n.to_le_bytes()));
+                let lid = worn.skin.iter().find(|s| s.trunk).and_then(|k| { let s = Shape { across: if v.layer == 0 { None } else { ogc_cloth::tent::across(&v.shape.made, &v.shape.tris) }, ..v.shape.clone() }; ogc_cloth::lid::of(&s, k) }).map(|l| l(&v.shape.made, &v.shape.tris));
+                if let Some(l) = &lid { println!("LID piece {} level {}: {} faces", v.piece, v.level, l.iter().filter(|l| **l).count()); }
+                b.extend(v.shape.tris.iter().enumerate().flat_map(|(i, t)| if lid.as_ref().is_some_and(|l| l[i]) { [t[0]; 3] } else { *t }).flat_map(|n| n.to_le_bytes()));
                 std::fs::write(format!("{to}/{i}-layer{}-piece{}-level{}", v.layer, v.piece, v.level), b).unwrap();
             } if f + 1 == from + frames { return; } continue; }
             if std::env::var("NOSEE").is_ok() { continue; }

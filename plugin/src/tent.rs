@@ -87,8 +87,6 @@ struct Front {
     shares: Vec<f32>,
     /// Points that go with one of the sheet, by its place in `sheet`.
     with: Vec<(u32, u32)>,
-    /// Which points go in under the breasts.
-    under: Vec<bool>,
     /// How much of it hangs free below the breasts when it is loose: a garment that ends high up does.
     short: f32,
 }
@@ -250,11 +248,10 @@ fn net(up: &[f32], free: &[bool], ties: &std::collections::BTreeMap<(u32, u32), 
 }
 
 impl Tent {
-    /// `of`: the points of each garment that may run straight across, its number, and how much of it closes below the breasts, up to which height: that
-    /// part goes in under them, it neither hangs out nor runs straight there.
-    pub fn new(chest: usize, made: &[V3], tris: &[[u32; 3]], of: &[(Range<usize>, usize, [f32; 2])]) -> Tent {
+    /// `of`: the points of each garment that may run straight across, and its number.
+    pub fn new(chest: usize, made: &[V3], tris: &[[u32; 3]], of: &[(Range<usize>, usize)]) -> Tent {
         let on = |v: u32| { let p = made[v as usize]; p.x.abs() < TRUNK && p.y < 0.02 && p.z > 0.0 && p.z < 0.5 };
-        let fronts = of.iter().filter_map(|(mine, piece, [closes, in_under])| {
+        let fronts = of.iter().filter_map(|(mine, piece)| {
             let mut number = std::collections::HashMap::new();
             let mut points = Vec::new();
             let tris: Vec<[u32; 3]> = tris.iter().filter(|t| mine.contains(&(t[0] as usize)) && t.iter().all(|v| on(*v)))
@@ -273,8 +270,7 @@ impl Tent {
             let closed: Vec<bool> = (0..H).map(|j| (0..W).any(|i| x_of(i).abs() < MIDDLE && z[j * W + i].is_finite())).collect();
             // A hem ends between two rows: the one next to it counts.
             let closed_at = |y: f32| { let at = ((y - LOW) / CELL).clamp(0.0, (H - 1) as f32); closed[at.floor() as usize] || closed[at.ceil() as usize] };
-            let low_in = |p: &V3| *closes > 0.0 && p.y < *in_under;
-            let inside = |p: &V3| !low_in(p) && p.x.abs() < SHEET && (UP[0]..UP[1]).contains(&p.y) && (closed_at(p.y) || closed_at(p.y - ALONG) || closed_at(p.y + ALONG));
+            let inside = |p: &V3| p.x.abs() < SHEET && (UP[0]..UP[1]).contains(&p.y) && (closed_at(p.y) || closed_at(p.y - ALONG) || closed_at(p.y + ALONG));
             let free: Vec<bool> = made.iter().zip(&behind).map(|(p, b)| b.is_some() && inside(p)).collect();
             let mut ties = std::collections::BTreeMap::new();
             for t in &tris {
@@ -302,9 +298,8 @@ impl Tent {
                 (far(o) < NEXT).then_some((v, k as u32))
             }).collect();
             let low = made.iter().filter(|p| p.x.abs() < HANGS[0] && p.z > 0.02).map(|p| p.y).fold(f32::INFINITY, f32::min);
-            let short = ((low - ENDS[1]) / (ENDS[0] - ENDS[1])).clamp(0.0, 1.0) * (1.0 - closes);
-            let under = made.iter().map(low_in).collect();
-            Some(Front { piece: *piece, short, under, made, points, tris, behind, sheet, rim, shares, with })
+            let short = ((low - ENDS[1]) / (ENDS[0] - ENDS[1])).clamp(0.0, 1.0);
+            Some(Front { piece: *piece, short, made, points, tris, behind, sheet, rim, shares, with })
         }).collect::<Vec<Front>>();
         let mut laid = vec![0; made.len()];
         for f in &fronts {
@@ -352,7 +347,7 @@ impl Front {
     fn straight(&self, p: &[V3], out: &mut [V3]) {
         let Some(line) = Line::new(p, &self.tris) else { return };
         // Around the sheet cloth only comes forward.
-        let ahead: Vec<f32> = p.iter().zip(&self.behind).zip(&self.under).map(|((p, behind), under)| behind.filter(|_| !under).map_or(0.0, |b| line.forward(*p, b))).collect();
+        let ahead: Vec<f32> = p.iter().zip(&self.behind).map(|(p, behind)| behind.map_or(0.0, |b| line.forward(*p, b))).collect();
         ahead.iter().zip(&self.behind).zip(&mut *out).filter(|a| a.0.1.is_some()).for_each(|((z, _), out)| out.z += z);
         // To the side and up each point of the rim takes along the way it went since it was made, forward its place.
         let held: Vec<V3> = self.rim.iter().map(|v| { let (p, made) = (p[*v as usize], self.made[*v as usize]); V3 { x: p.x - made.x, y: p.y - made.y, z: p.z + ahead[*v as usize] } }).collect();
@@ -588,7 +583,7 @@ mod tests {
 
     fn lifted(open: bool, on: bool) -> (Vec<V3>, Vec<V3>) {
         let (made, tris) = sheet(open, hills);
-        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0, [0.0; 2])]);
+        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         // Turned and moved: the same comes out.
         let m = [Trs { q: [0.0, 0.0, 0.6, 0.8], t: v3(1.0, 2.0, 3.0), s: v3(1.0, 1.0, 1.0) }.matrix()];
         let mut out = vec![V3::ZERO; made.len()];
@@ -630,7 +625,7 @@ mod tests {
     #[test]
     fn a_loose_front_hangs_from_the_breasts_and_a_tight_one_goes_in_below_them() {
         let (made, tris) = sheet(false, hills);
-        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0, [0.0; 2])]);
+        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         let m = [Trs { q: [0.0, 0.0, 0.0, 1.0], t: V3::ZERO, s: v3(1.0, 1.0, 1.0) }.matrix()];
         let hung = |loose: f32| { let mut out = vec![V3::ZERO; made.len()]; t.lift(&m, &[Rule { straight: false, loose }], |v| made[v], &mut out); out };
         assert!(hung(0.0).iter().all(|d| *d == V3::ZERO));
@@ -644,7 +639,7 @@ mod tests {
     #[test]
     fn a_hem_between_two_rows_of_the_grid_is_laid_out_too() {
         let (made, tris) = sheet(false, hills);
-        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0, [0.0; 2])]);
+        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         // The lowest row above the belly in the middle, and the neckline.
         assert!([12, 38, 39].iter().all(|z| t.is_laid(((z - 10) * 31 + 15) as usize, &[Rule { straight: true, loose: 0.0 }])));
         assert!(!t.is_laid((3 * 31 + 15) as usize, &[Rule::default()]));
