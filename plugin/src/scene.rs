@@ -352,8 +352,8 @@ fn follow(s: &Shape, names: &[u32], w: &Welded, laid: &[V3], from: u32, layer: u
 }
 
 /// Of a piece in another size, what each of its points is in the game.
-fn own_of((made, hang): &crate::size::Own, to: &[V3], w: &Welded, from: usize, bone: impl Fn(u16) -> u16) -> Vec<Own> {
-    w.first.iter().enumerate().filter(|(_, i)| made[**i] != to[**i]).map(|(v, &i)| Own {
+fn own_of((made, hang): &crate::size::Own, (to, on): (&[V3], &[[(u16, f32); 8]]), w: &Welded, from: usize, bone: impl Fn(u16) -> u16) -> Vec<Own> {
+    w.first.iter().enumerate().filter(|(_, i)| made[**i] != to[**i] || hang[**i] != on[**i]).map(|(v, &i)| Own {
         v: from + v, made: made[i], to: to[i], hang: hang[i].map(|h| if h.1 > 0.0 { (bone(h.0), h.1) } else { (0, 0.0) }), look: V3::ZERO,
     }).collect()
 }
@@ -571,7 +571,7 @@ impl Scene {
             let near = s.near.as_ref().filter(|_| s.across.is_some() || s.chest).map(|near| (near, weld(&near.made, &near.tris)));
             let mut all = follow(s, &names, w, laid, range.start as u32, layer, near.as_ref().map(|n| &n.1));
             if let Some(a) = s.across {
-                of.push((range.clone(), pieces.len()));
+                of.push((range.clone(), pieces.len(), s.closes));
                 pieces.push((s.drawables.clone(), a));
             }
             if let Some((near, own)) = near {
@@ -582,7 +582,7 @@ impl Scene {
                 // A bone only the near one has: it goes with the others as before.
                 let known = hang.iter().flatten().all(|h| h.1 == 0.0 || h.0 != u16::MAX);
                 let hang: Hang = hang.iter().map(|h| h.map(|h| if h.0 == u16::MAX { (0, 0.0) } else { h })).collect();
-                let tent = chest_at.filter(|_| known && s.across.is_some()).map(|c| Tent::new(c, &made, &own.tris, &[(0..made.len(), pieces.len() - 1)]));
+                let tent = chest_at.filter(|_| known && s.across.is_some()).map(|c| Tent::new(c, &made, &own.tris, &[(0..made.len(), pieces.len() - 1, s.closes)]));
                 for (k, t) in all.iter_mut().enumerate().filter(|t| near.parts.contains(&t.0)) {
                     let _ = k;
                     t.of.iter_mut().filter(|v| v.1 != STAYS.1).for_each(|v| v.0 = v.0.map(|v| v + total as u32));
@@ -605,7 +605,7 @@ impl Scene {
                     let g = guard(&[&skin_made, &all_made[..n]], &near_arm(&over_all(layer)), false);
                     (None, if layer == 0 && cups.is_empty() { g } else { g.map(Cups::over_top) })
                 };
-                let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, &near.made, &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
+                let from_own = near.own.as_ref().filter(|_| known).map_or(Vec::new(), |own_| own_of(own_, (&near.made, &near.hang), &own, 0, |b| names.iter().position(|n| *n == near.names[b as usize]).unwrap_or(0) as u16));
                 let still = stays(s, &own, near.parts.clone());
                 sides.push(if layer == SUIT || !known { Default::default() } else { arms.sides(&made, &own.tris, |v| on_arm(&hang[v]), |v| still.get(v).copied().unwrap_or(false), &bare_trunk, &sheet(layer)) });
                 let open = chest_at.filter(|_| known && layer != SUIT && s.across == Some(false)).and_then(|c| {
@@ -634,7 +634,7 @@ impl Scene {
         // Open jackets and shirts hang as they like. What lies over the breasts and what is worn on the skin lies on.
         let mut held = vec![false; all_made.len()];
         firm.iter().for_each(|f: &Firm| f.stay_put().for_each(|v| held[v] = true));
-        let edges = if cfg!(not(windows)) && std::env::var("NOEDGE").is_ok() { Vec::new() } else { of.iter().zip(&pieces).filter(|(o, p)| p.1 || o.0.start >= n).filter_map(|((range, piece), _)| {
+        let edges = if cfg!(not(windows)) && std::env::var("NOEDGE").is_ok() { Vec::new() } else { of.iter().zip(&pieces).filter(|(o, p)| p.1 || o.0.start >= n).filter_map(|((range, piece, _), _)| {
             let tris: Vec<[u32; 3]> = all_tris.iter().filter(|t| range.contains(&(t[0] as usize))).copied().collect();
             Edge::new(&all_made, &tris, n, &sleeved(&trunk, &[(&all_made, &tris)]), Some(*piece), range.start >= n, &held)
         }).collect() };
@@ -645,11 +645,11 @@ impl Scene {
         for (l, &g) in order.iter().enumerate() {
             let s = &garments[g];
             let mine = renumber(&mut names, s);
-            if let Some(o) = &s.own { own.extend(own_of(o, &s.made, &welded[g], from[l], |b| mine[b as usize])) }
+            if let Some(o) = &s.own { own.extend(own_of(o, (&s.made, &s.hang), &welded[g], from[l], |b| mine[b as usize])) }
         }
         for (at, s, w, _) in &suits {
             let mine = renumber(&mut names, s);
-            if let Some(o) = &s.own { own.extend(own_of(o, &s.made, w, n + at, |b| mine[b as usize])) }
+            if let Some(o) = &s.own { own.extend(own_of(o, (&s.made, &s.hang), w, n + at, |b| mine[b as usize])) }
         }
         looks_of(&mut own, &all_made, &all_tris);
         let hard = hard_of(&own, &made, &all_tris.iter().filter(|t| (t[0] as usize) < n).copied().collect::<Vec<_>>(), |v| held[v]);

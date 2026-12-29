@@ -47,6 +47,11 @@ const NARROWER: f32 = 0.050;
 const OPEN: f32 = 0.080;
 const LEAST_OUT: f32 = 0.20;
 const LEAST_BESIDE: f32 = 0.13;
+/// A bib, which goes on down from there, gets slimmer all across: by this share, but still covers so much past the middle of a breast.
+const BIB: f32 = 0.30;
+const BIB_OUT: f32 = 0.05;
+/// What reaches further around her is no bib.
+const BIB_ENDS: f32 = 1.05;
 /// Cloth that ends there and goes on down begins this much further down to do so, or its end would have a corner under the breast.
 const TAPER: f32 = 0.070;
 /// How much closer cloth lies at the smallest size.
@@ -60,7 +65,7 @@ const DOWN_TO: f32 = 0.060;
 /// Such a top that ends between the first and the breasts gets shorter from below: up to the third, and no more than the fourth.
 /// One that ends lower than the second does it less and less. The way is taken from the cloth up to `SHRINKS`.
 const SHORT: [f32; 2] = [0.0, 0.060];
-const HEM: f32 = 0.196;
+const HEM: f32 = 0.150;
 const HEM_MOST: f32 = 0.085;
 const SHRINKS: f32 = 0.360;
 const KEEPS_LONG: f32 = 0.62;
@@ -162,6 +167,8 @@ pub struct Fit {
     pub close: f32,
     /// How much further down than anything else that begins.
     pub taper: f32,
+    /// Where a bib ends beside her breasts, 0 for anything else: `narrow` is then the share it gets slimmer by.
+    pub bib: f32,
     /// Nothing holds the upper edge up: what is above it goes down with it.
     pub free: bool,
     /// How much of what a top that covers all of the breast hangs off her is taken away, how high its hem is as made, and how far
@@ -306,11 +313,12 @@ impl Fit {
             (out.min(inner) as f32 - 0.5).max(0.0) * part
         })).fold(f32::MAX, f32::min);
         let mut narrow = NARROWER * ease((beside - LEAST_BESIDE) / 0.12);
-        let mut taper = 0.0;
+        let (mut taper, mut bib) = (0.0, 0.0);
         if let Some(end) = ends_beside(points, faces) {
             if !ends { taper = TAPER }
             let room = (end - BREAST - LEAST_OUT) / drawn_in(end);
             narrow = narrow.max(room.min(OPEN) * ease((beside - LEAST_BESIDE) / 0.12));
+            if !ends && end < BIB_ENDS { (bib, narrow) = (end, ((end - BREAST - BIB_OUT) / end).clamp(0.0, BIB)) }
         }
         // A top that covers everything only lies closer.
         if down < 0.001 && up == 0.0 { narrow = 0.0 }
@@ -328,7 +336,7 @@ impl Fit {
                 lifts = lifts.min((edge - at) * (1.0 - KEEPS_LONG) - down * share).max(0.0);
             }
         }
-        Fit { snug, hem: at, lifts, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow: narrow * share, close: close * share, taper, free: !more }
+        Fit { snug, hem: at, lifts, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow: narrow * share, close: close * share, taper, bib, free: !more }
     }
 
     /// Where a point of the garment as made comes to lie.
@@ -377,7 +385,7 @@ impl Fit {
         // The sides and the way off the skin: at the breasts only, and softly out from there.
         let here = ease((z - bottom) / (0.04 + self.taper)) * (1.0 - ease((z - ends) / (TOP - ends)));
         let t = turn.abs();
-        let by = if t < BREAST { (std::f32::consts::PI * t / BREAST).sin() } else { -drawn_in(t) };
+        let by = if self.bib > 0.0 { -t.min(self.bib) * ((SIDE - t) / (SIDE - self.bib)).clamp(0.0, 1.0) } else if t < BREAST { (std::f32::consts::PI * t / BREAST).sin() } else { -drawn_in(t) };
         // Down along her front, as far off it as before or closer.
         let off = if off > 0.0 { off * (1.0 - self.close * here * front) } else { off };
         let off = if off > SNUG { off - (off - SNUG) * (1.0 - LEFT) * self.snug * here * front } else { off };
@@ -504,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_short_shirt_gets_shorter_from_below_and_lies_on_her_there() {
-        for (from, up) in [(0.11, 0.05), (0.07, 0.05), (-0.05, 0.0)] {
+        for (from, up) in [(0.11, 0.035), (0.07, 0.05), (-0.05, 0.0)] {
             let (p, f) = top(from, 0.42, false);
             // It hangs 25 mm off her.
             let p: Vec<V> = p.iter().map(|q| { let (t, r) = polar(*q); [(r + 0.021) * t.sin(), LINE - (r + 0.021) * t.cos(), q[2]] }).collect();

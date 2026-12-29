@@ -98,6 +98,8 @@ pub struct Shape {
     pub own: Option<crate::size::Own>,
     /// How much each point goes with the skin under it, in a small size. Empty: none does.
     pub with_her: Vec<f32>,
+    /// How much of it closes below her breasts, 0 to 1, and up to which height it goes in under them.
+    pub closes: [f32; 2],
 }
 
 impl Shape {
