@@ -745,7 +745,7 @@ impl Scene {
             let hers: Vec<[u32; 3]> = if kind.whole { skin_tris.iter().filter(|t| !t.iter().any(|v| skin_hang[*v as usize].iter().any(|h| h.1 > 0.0 && arm.get(h.0 as usize).is_some_and(|a| *a)))).copied().collect() } else { Vec::new() };
             // Not those of a tight top, which counts as part of her: its points are not among these.
             let clothes: Vec<[u32; 3]> = all_tris.iter().filter(|t| t.iter().all(|v| (*v as usize) < made.len())).copied().collect();
-            let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet)));
+            let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet))).map(|s| s.simulated(&made, from[l]..from[l + 1], || (0..skin_made.len() as u32).filter(|v| { let p = skin_made[*v as usize]; p.x.abs() < 0.25 || p.z > 0.2 }).filter(|v| skin_hang[*v as usize].iter().filter(|h| arm.get(h.0 as usize).is_some_and(|a| *a)).map(|h| h.1).sum::<f32>() < 0.3).collect()));
             if let Some((n, room)) = s.as_ref().map(crate::sway::Sway::count) { said.push(format!("garment {g} swings: {n} points, {room:.1} cm of room under its hem{}, {kind:?}", s.as_ref().and_then(|s| s.lifts()).map_or(String::new(), |l| format!(", {l:.0} cm of it go up in a fall")))) }
             s
         }).collect();

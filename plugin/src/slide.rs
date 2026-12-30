@@ -1,6 +1,6 @@
 //! A skirt taken off: it slides down her legs, as wide as they are where it passes, and lies bunched at her ankles. Pressed again
 //! it comes up. A test before undressing uses it (key in `run`).
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use ogc::math::V3;
 use rayon::prelude::*;
@@ -28,6 +28,26 @@ fn now() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// How far down a mod says it is, and when it last said so (0: it does not).
+static DRIVE: AtomicU32 = AtomicU32::new(0);
+static DRIVEN: AtomicU64 = AtomicU64::new(0);
+/// A mod that stops saying it lets go of the skirt after this long, ms.
+const HELD: u64 = 1000;
+
+/// For Immersive Undress: the waistband is `amount` of the way down, 0 as made to 1 at her ankles. Said on every tick while it
+/// holds the skirt. Below 0: let go.
+#[unsafe(no_mangle)]
+pub extern "system" fn ogc_cloth_slide(amount: f32) {
+    if !(amount >= 0.0) { DRIVEN.store(0, Relaxed); return }
+    DRIVE.store(amount.min(1.0).to_bits(), Relaxed);
+    DRIVEN.store(now(), Relaxed);
+}
+
+/// The `u` that `goes` turns into `way` of the travel.
+fn unsmooth(way: f32) -> f32 {
+    0.5 - ((1.0 - 2.0 * way.clamp(0.0, 1.0)).asin() / 3.0).sin()
+}
+
 /// Said by the swing each frame a skirt is on its way or down.
 pub fn seen() {
     SEEN.store(now(), Relaxed);
@@ -42,6 +62,8 @@ pub extern "system" fn ogc_cloth_slid() -> i32 {
 
 /// `u`, 0 as made to 1 all down, `dt` seconds further.
 pub fn next(u: f32, dt: f32) -> f32 {
+    let at = DRIVEN.load(Relaxed);
+    if at != 0 && now() - at < HELD { return unsmooth(f32::from_bits(DRIVE.load(Relaxed))) }
     let step = dt.clamp(0.0, 0.1) / TAKES;
     if ON.load(Relaxed) { (u + step).min(1.0) } else { (u - step).max(0.0) }
 }
@@ -119,6 +141,18 @@ mod tests {
             let r = if z > 0.8 { 0.17 } else { 0.11 };
             v3(r * a.cos(), r * a.sin(), z)
         }).collect()
+    }
+
+    #[test]
+    fn a_mod_says_how_far_down_it_is() {
+        for way in [0.0f32, 0.1, 0.5, 0.9, 1.0] {
+            let u = unsmooth(way);
+            assert!((u * u * (3.0 - 2.0 * u) - way).abs() < 1e-4, "{way} {u}");
+        }
+        ogc_cloth_slide(0.5);
+        assert!((next(0.0, 0.01) - 0.5).abs() < 1e-4);
+        ogc_cloth_slide(-1.0);
+        assert!(next(0.5, 0.01) < 0.5);
     }
 
     #[test]

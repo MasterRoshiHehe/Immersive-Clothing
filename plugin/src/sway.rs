@@ -133,6 +133,8 @@ pub struct Sway {
     mine: Range<usize>,
     lift: Option<Lift>,
     slide: Option<crate::slide::Slide>,
+    /// Held at its top only and simulated below, instead of springs.
+    pub cloth: Option<crate::cloth::Cloth>,
 }
 
 /// The skin under cloth that lies right over it, and which of her points that is made of. A leg comes forward under it and cloth
@@ -245,7 +247,7 @@ impl Sway {
             if kind.whole { out = V3 { z: 0.0, ..made[v] - middle } }
             Some(Point { v, below: from - made[v].z, down, around: made[v].x.atan2(-made[v].y), free, out: out.normalized(), room, own })
         }).collect::<Vec<_>>();
-        (!points.is_empty()).then_some(Sway { kind, points, hers: None, slide: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
+        (!points.is_empty()).then_some(Sway { kind, points, hers: None, slide: None, cloth: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
     }
 
     /// `skin`: all of hers as made, `body`: its faces without the arms. `made` and `tris`: of all clothes. `near`: of each mesh seen
@@ -274,6 +276,14 @@ impl Sway {
             (!over.points.is_empty()).then_some((i, over))
         }).collect();
         self.hers = Some(Hers { skin, low, cloth, near });
+        self
+    }
+
+    /// A garment that only its top holds is simulated below that, and no spring moves it.
+    pub fn simulated(mut self, made: &[V3], mine: Range<usize>, body: impl FnOnce() -> Vec<u32>) -> Sway {
+        if self.kind.press > 0.0 {
+            if let Some(cloth) = crate::cloth::Cloth::new(made, mine, body()) { self.cloth = Some(cloth); self.points.clear(); self.hers = None }
+        }
         self
     }
 
@@ -336,7 +346,7 @@ impl Sway {
 
 /// One garment's swing: of each point how far it is from where it hangs, how fast that changes, where that was and how fast it went.
 #[derive(Default)]
-pub struct Swing(Vec<[V3; 4]>, Up, f32, f32);
+pub struct Swing(Vec<[V3; 4]>, Up, f32, f32, pub crate::cloth::State);
 
 /// What a spring makes of a way and a speed in `h` seconds, without any force: exact, so that it never runs away.
 fn spring(k: &Kind, h: f32) -> [f32; 4] {

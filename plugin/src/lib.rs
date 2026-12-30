@@ -25,6 +25,7 @@ pub mod ride;
 pub mod scene;
 pub mod settings;
 pub mod sway;
+pub mod cloth;
 pub mod open;
 pub mod seam;
 pub mod original;
