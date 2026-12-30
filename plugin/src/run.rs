@@ -219,6 +219,7 @@ pub fn run() -> ! {
     let mut again = 0;
     let mut worn_since = now;
     let mut figure: Option<host::Figure> = None;
+    let mut beside: Option<host::Figure> = None;
     let mut key = false;
     let mut slide_held = false;
     let mut pressed = None;
@@ -271,7 +272,12 @@ pub fn run() -> ! {
             Some(_) => figure.filter(host::Figure::there),
             None => None,
         };
-        let person = figure.map(|f| f.person).or(played);
+        // While somebody else is played, Lucia beside them is the one worked on.
+        beside = match played {
+            Some(p) if !host::is_lucia(p) => if look { host::Figure::beside(p, beside) } else { beside.filter(host::Figure::there) },
+            _ => None,
+        };
+        let person = figure.or(beside).map(|f| f.person).or(played);
         let changed = outfit.as_ref().is_some_and(|o| person != Some(o.person));
         if paused || changed || swapped || person.is_none() {
             if swapped {
@@ -320,7 +326,7 @@ pub fn run() -> ! {
             }
             let lucia = host::is_lucia(person);
             if hers.replace(lucia) != Some(lucia) {
-                log.say(if lucia { "Lucia is played" } else { "somebody else than Lucia is played, their clothes are left as the game has them" });
+                log.say(if !lucia { "somebody else than Lucia is played and she is not seen, their clothes are left as the game has them" } else if beside.is_some() { "somebody else is played, Lucia beside them is worked on" } else { "Lucia is played" });
             }
             let on = settings.enabled && lucia;
             let worn = pieces(person);
@@ -366,7 +372,7 @@ pub fn run() -> ! {
                     if !seam.is_empty() {
                         if left_out(o.person, LOWERS) == gone_then { o.seam = Some((Lids::new(seam, renderer), gone_then)) } else { said += "\n  the game leaves out other regions by now, her two skins at the hip are left as they are" }
                     }
-                    if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
+                    if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else if beside.is_some() { "on Lucia beside the person played" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
                 Err(why) if !o.running && tries.as_ref().is_none_or(|t| t.0 != o.worn || t.1 < TRIES) => {
                     let n = tries.take().filter(|t| t.0 == o.worn).map_or(0, |t| t.1);
                     // What is said is long, and mostly the same each time.

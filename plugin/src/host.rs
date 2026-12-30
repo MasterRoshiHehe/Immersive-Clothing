@@ -152,18 +152,24 @@ impl Figure {
             return Some(f);
         }
         let model = pointer(player + MODEL)?;
-        let list = pointer(base() + PEOPLE)?;
-        let (first, size, n) = (pointer(list)?, read::<u32>(list + 8)? as usize, read::<u32>(list + 0xC)? as usize);
-        let (turns, mask) = (pointer(list + 0x28).or_else(|| read(list + 0x28))?, read::<u32>(list + 0x30)?);
-        if size == 0 || n > 2048 {
-            return None;
+        people()?.map(|(person, turn)| Figure { person, turn, model }).find(|f| f.person != player && f.there() && f.seen())
+    }
+
+    /// Script only. Lucia while somebody else is played: the nearest of her that is seen, as the game may keep copies of
+    /// her. `old` stays while it is there and seen, and also out of sight as long as no other one is seen.
+    pub fn beside(player: usize, old: Option<Figure>) -> Option<Figure> {
+        let old = old.filter(|f| f.person != player && f.there() && is_lucia(f.person));
+        if old.is_some_and(|f| f.seen()) {
+            return old;
         }
-        let all = bytes(turns, 4 * n)?;
-        all.chunks_exact(4).enumerate().filter_map(|(i, t)| {
-            let t = u32::from_le_bytes(t.try_into().unwrap());
-            let f = Figure { person: first + i * size, turn: (turns + 4 * i, t), model };
-            (mask & !t == 0 && f.person != player && f.there()).then_some(f)
-        }).find(Figure::seen)
+        let at = place(player)?;
+        let far = |f: &Figure| place(f.person).map_or(f64::MAX, |p| (p.x - at.x).hypot(p.y - at.y));
+        people()?
+            .filter(|&(person, _)| person != player && is_lucia(person))
+            .filter_map(|(person, turn)| Some(Figure { person, turn, model: pointer(person + MODEL)? }))
+            .filter(|f| f.there() && f.seen())
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .or(old)
     }
 
     /// Still the same person.
@@ -174,6 +180,21 @@ impl Figure {
     fn seen(&self) -> bool {
         read::<u32>(self.person + KIND + 4).is_some_and(|f| f & 1 != 0)
     }
+}
+
+/// Every place in the game's list of people that is taken, with its turn number.
+fn people() -> Option<impl Iterator<Item = (usize, (usize, u32))>> {
+    let list = pointer(base() + PEOPLE)?;
+    let (first, size, n) = (pointer(list)?, read::<u32>(list + 8)? as usize, read::<u32>(list + 0xC)? as usize);
+    let (turns, mask) = (pointer(list + 0x28).or_else(|| read(list + 0x28))?, read::<u32>(list + 0x30)?);
+    if size == 0 || n > 2048 {
+        return None;
+    }
+    let all = bytes(turns, 4 * n)?;
+    Some((0..n).filter_map(move |i| {
+        let t = u32::from_le_bytes(all[4 * i..4 * i + 4].try_into().unwrap());
+        (mask & !t == 0).then_some((first + i * size, (turns + 4 * i, t)))
+    }))
 }
 
 /// Whether this person, or the figure that shows clothes, is Lucia. Everybody else keeps the clothes the game gives them.
