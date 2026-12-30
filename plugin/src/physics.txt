@@ -8,7 +8,7 @@
 ;   share   how far the hem may go, as a share of how long it hangs
 ;   bend    1: gives evenly from top to hem, more: mostly near the hem
 ;   whole   1: all below its top swings, also from walking and turning (skirts). 0: only what hangs free (jackets)
-;   lifts   1: goes up when she falls
+;   lifts   1: goes up when she falls. Only for what is wider at the hem than at the hips, and not longer than 50 cm
 fabric pleats   weight=250 stiff=1.12 calm=0.22 share=0.43 bend=1.0 whole=1 lifts=1
 fabric denim    weight=400 stiff=1.60 calm=0.35 share=0.15 bend=1.4 whole=0 lifts=0
 ; Not yet seen in the game:
@@ -21,3 +21,7 @@ fabric heavy    weight=350 stiff=1.25 calm=0.30 share=0.30 bend=1.2 whole=1 lift
 ;   often   swings a second, most  the furthest it goes in m: instead of stiff and share. Any key of the fabric too.
 wear jacketdenim_fr1_007 5220 5390 denim from=0.32 often=2.0 most=0.045
 wear skirtpencil_fr1_008 1902 1781 pleats often=1.4 most=0.13
+
+; A thick terry bath towel. It is held around her breasts and pressed into them; a small size only makes it shorter.
+fabric towel weight=450 stiff=1.2 calm=0.35 share=0.18 bend=1.4
+wear towelshower_fr1_000 2406 3283 towel press=0.82 short=0.28 from=0.14 lifts=0

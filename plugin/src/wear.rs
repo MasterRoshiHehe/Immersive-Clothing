@@ -510,7 +510,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         if kind.is_some_and(|k| k.lifts) { shape.parts.iter_mut().for_each(Part::more_room) }
         // From a distance too it has to go with every frame: what is late by a moment hangs where the cloth was then.
         if swings { shape.parts.iter_mut().for_each(|p| p.far = false) }
-        if swings && !shape.chest {
+        if swings && (!shape.chest || kind.is_some_and(|k| k.press > 0.0)) {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, f32::MIN));
         } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, TAKEN));

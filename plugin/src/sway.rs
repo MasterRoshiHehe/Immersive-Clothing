@@ -36,10 +36,14 @@ pub struct Kind {
     pub lifts: bool,
     /// Whether all below its top swings, also where it lies on her, and by how she goes through the world.
     pub whole: bool,
+    /// A towel: held around her breasts. The size it is pressed into them as, in every size the user sets; 0: not one.
+    pub press: f32,
+    /// How much higher its hem is in the smallest size, m.
+    pub short: f32,
 }
 
 impl Default for Kind {
-    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, whole: true } }
+    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, whole: true, press: 0.0, short: 0.0 } }
 }
 
 impl Kind {

@@ -29,6 +29,8 @@ fn set(k: &mut Kind, word: &str) -> Result<(), String> {
         "most" => k.most = v.clamp(0.005, 0.3),
         "from" => k.from = Some(v.clamp(-1.0, 1.0)),
         "whole" => k.whole = v != 0.0,
+        "press" => k.press = v.clamp(0.5, 0.98),
+        "short" => k.short = v.clamp(0.0, 0.4),
         "lifts" => k.lifts = v != 0.0,
         _ => return Err(wrong()),
     }

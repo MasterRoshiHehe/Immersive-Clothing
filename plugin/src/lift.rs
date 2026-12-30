@@ -13,6 +13,7 @@ const AROUND: usize = 48;
 const STEPS: usize = 24;
 /// Its top, that it hangs from, is this much, and the hem and the waistband are looked for in as much, m.
 const BELT: f32 = 0.05;
+const LONGEST: f32 = 0.50;
 const RIM: f32 = 0.03;
 /// Turned so far all the way up, over so much of its length.
 const UP: f32 = 2.9;
@@ -179,7 +180,8 @@ impl Lift {
             if p.z < -ends[k] + RIM { far(&mut hem[k], r) }
         }
         let (top, hem, ends) = (even(&fill(&mut top)?, 3), even(&fill(&mut hem)?, 3), even(&ends, 2));
-        if from - low < 2.0 * SHORT { return None }
+        // A long one is too heavy, and there is no room for all of it above her.
+        if from - low < 2.0 * SHORT || from - low > LONGEST { return None }
         // Under a longer top it can only bend below that one's hem.
         let mut held = vec![from; AROUND];
         for p in &made[over] {

@@ -346,6 +346,8 @@ fn main() {
     let mine = records(c.data, None).unwrap();
     let mut rest = Rest(mine.iter().copied().collect::<HashMap<_, _>>());
     println!("the two descriptions of the skeleton differ by {:.6}", check(c.data, &mine, &rest).unwrap());
+    // PHYSICS="line|line": more lines of physics.txt.
+    if let Ok(more) = std::env::var("PHYSICS") { println!("{}", ogc_cloth::physics::take(&more.replace('|', "\n"))) }
     let found_all: Vec<Vec<ogc_cloth::garment::Model>> = c.found.iter().map(|f| f.models.clone()).collect();
     let mut worn = wear::read_worn(&c.found, &rest.0);
     if let Ok(only) = std::env::var("CLOTH") {
@@ -560,8 +562,6 @@ fn main() {
     let mut p = scene::params(var("IT", 3.0) as u32, var("PARTS", 4.0) as u32);
     if let Ok(mm) = std::env::var("BETWEEN") { let v = mm.parse::<f32>().unwrap() * 1e-3; (p.radii.rq, p.radii.between) = (v, v); }
     ogc_cloth::sway::on(std::env::var("NOSWING").is_err());
-    // PHYSICS="line|line": more lines of physics.txt.
-    if let Ok(more) = std::env::var("PHYSICS") { println!("{}", ogc_cloth::physics::take(&more.replace('|', "\n"))) }
     if std::env::var("CLOCK").is_ok() {
         // As in the running game: frames, updates that take their time, answers that are seen late. The body swings from the
         // first mark to the last one and back `HZ` times a second.

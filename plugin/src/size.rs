@@ -61,10 +61,15 @@ pub fn all(worn: &Worn) -> Vec<f32> {
 pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
     let mut out = worn.clone();
     let layers = crate::over::order(&worn.skin.iter().chain(&worn.cloth).collect::<Vec<_>>());
-    if sizes.iter().all(|s| *s == 1.0) && !layers.iter().any(|l| l.1) { return out }
+    let towels = worn.skin.iter().chain(&worn.cloth).any(|s| towel(s).is_some());
+    if sizes.iter().all(|s| *s == 1.0) && !layers.iter().any(|l| l.1) && !towels { return out }
     let trunk = worn.skin.iter().find(|s| s.trunk).map(|s| (Body::new(s.made.len(), &s.tris, &s.made), s));
     let outer = |i: usize| layers.iter().any(|l| *l == (i, true));
-    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).enumerate().filter(|(i, s)| *s.1 != 1.0 && !outer(*i)).for_each(|(_, (s, size))| resize(s, *size, trunk.as_ref()));
+    out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).enumerate().filter(|(i, _)| !outer(*i)).for_each(|(_, (s, size))| {
+        let as_ = shown(s, *size);
+        if as_ != 1.0 { resize(s, as_, trunk.as_ref()) }
+        if let Some(k) = towel(s) { shorten(s, k.short * ((1.0 - *size) / 0.5).clamp(0.0, 1.0)) }
+    });
     // From the inside outwards, each over what is there by then.
     for (k, &(i, _)) in layers.iter().enumerate().filter(|l| l.1.1) {
         let all: Vec<&Shape> = out.skin.iter().chain(&out.cloth).collect();
@@ -75,6 +80,40 @@ pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
         if let Some(n) = &mut s.near { n.own = put_over(&way, &mut n.made, &n.hang) }
     }
     out
+}
+
+fn towel(s: &Shape) -> Option<crate::sway::Kind> {
+    crate::sway::kind(s).filter(|k| k.press > 0.0)
+}
+
+/// The size a piece is shown in when the user set `size`: a towel is always pressed into her breasts alike.
+pub fn shown(s: &Shape, size: f32) -> f32 {
+    towel(s).map_or(size, |k| k.press)
+}
+
+/// Above this a towel stays as it is: its band around her breasts.
+const BAND: f32 = 0.15;
+
+/// The hem of a towel `rise` higher: all below the band closes up towards it, on the surface it had there.
+fn shorten(s: &mut Shape, rise: f32) {
+    let low = s.made.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+    if rise <= 0.0 || BAND - low <= rise { return }
+    let keep = (BAND - low - rise) / (BAND - low);
+    let up = |made: &mut Vec<V3>, tris: &[[u32; 3]], hang: &mut Hangs| {
+        let cloth = Body::new(made.len(), tris, made);
+        let to: Vec<V3> = made.par_iter().with_min_len(64).map(|p| {
+            if p.z >= BAND { return *p }
+            let at = v3(p.x, p.y, BAND - (BAND - p.z) * keep);
+            cloth.on(at, 0.1).map_or(at, |(t, w)| t.iter().zip(w).fold(V3::ZERO, |a, (v, w)| a + made[*v as usize] * w))
+        }).collect();
+        rehung(to, &cloth, made, hang)
+    };
+    let own = up(&mut s.made, &s.tris, &mut s.hang);
+    s.own = s.own.take().or(own);
+    if let Some(n) = &mut s.near {
+        let own = up(&mut n.made, &n.tris, &mut n.hang);
+        n.own = n.own.take().or(own);
+    }
 }
 
 fn put_over(way: &crate::over::Way, made: &mut Vec<V3>, hang: &Hangs) -> Option<Own> {
@@ -123,6 +162,13 @@ fn moved(fit: &Fit, made: &mut Vec<V3>, tris: &[[u32; 3]], hang: &mut Hangs) -> 
         return None;
     }
     let cloth = Body::new(made.len(), tris, made);
+    rehung(to, &cloth, made, hang)
+}
+
+fn rehung(to: Vec<V3>, cloth: &Body, made: &mut Vec<V3>, hang: &mut Hangs) -> Option<Own> {
+    if to == *made {
+        return None;
+    }
     let on: Hangs = to.par_iter().zip(&*made).zip(&*hang).with_min_len(64).map(|((to, was), own)| {
         if to == was { return *own }
         cloth.on(*to, LAY).map_or(*own, |(t, w)| mixed(t.map(|v| hang[v as usize]), w))
@@ -198,6 +244,19 @@ mod tests {
         let (mut hang, mut names) = (vec![on(0); 3], vec![5]);
         assert!((goes_with_her(0.5, &made, &mut hang, &mut names, &her)[0] - 0.5).abs() < 1e-3);
         assert!((hang[0][0].1 - 0.5).abs() < 1e-3 && (hang[0][1].1 - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_towel_hem_goes_up_and_its_band_stays() {
+        let made: Vec<V3> = (0..72).map(|i| v3((i % 2) as f32 * 0.1, 0.0, 0.3 - (i / 2) as f32 * 0.02)).collect();
+        let tris: Vec<[u32; 3]> = (0..35).flat_map(|k| [[2 * k, 2 * k + 1, 2 * k + 2], [2 * k + 1, 2 * k + 3, 2 * k + 2]]).collect();
+        let low = made.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        let mut s = Shape { hang: vec![[(0, 0.0); 8]; made.len()], made: made.clone(), tris, ..Default::default() };
+        shorten(&mut s, 0.25);
+        let now = s.made.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        assert!((now - low - 0.25).abs() < 0.002, "hem {now}");
+        assert!(s.made.iter().zip(&made).all(|(a, b)| b.z < BAND || a == b));
+        assert!(s.own.as_ref().is_some_and(|o| o.0 == made));
     }
 
     #[test]

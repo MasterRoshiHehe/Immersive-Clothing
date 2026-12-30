@@ -159,7 +159,7 @@ impl Read {
             targets.sort_by_key(|t| place(t));
         }
         let all = self.worn.skin.iter().chain(&self.worn.cloth);
-        let set = Set { rig: scene.rig.clone(), targets, bones, sizes: all.zip(sizes).map(|(s, z)| (s.drawables.clone(), *z)).collect() };
+        let set = Set { rig: scene.rig.clone(), targets, bones, sizes: all.zip(sizes).map(|(s, z)| (s.drawables.clone(), size::shown(s, *z))).collect() };
         Ok((scene, set))
     }
 
