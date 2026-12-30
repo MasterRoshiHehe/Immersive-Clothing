@@ -724,7 +724,7 @@ impl Rig {
                 rest = more;
                 (f.made.as_slice(), f.of.first().map_or(usize::MAX, |o| o.0[0] as usize), Box::new(|v: usize| on_bones(&s.m, &f.hang[v])) as Box<dyn Fn(usize) -> Aff + Sync>, mine)
             });
-            w.lift(x, fall, dt, &self.made, &s.hang, coarse, near);
+            w.lift(x, fall, dt, &self.made, &s.hang, &s.skin, coarse, near);
         }
         let mut by = vec![V3::ZERO; n];
         let hers: Vec<Option<Body>> = self.sways.iter().map(|w| w.clear(&s.hang, &s.bare, |v| self.made[v] + coarse[v], &mut by)).collect();

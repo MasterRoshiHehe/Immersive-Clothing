@@ -264,7 +264,7 @@ impl Sway {
         let all = skin;
         let skin = Body::new(low.len(), &faces, &low.iter().map(|v| all[*v as usize]).collect::<Vec<_>>());
         if let Some((middle, from)) = self.lift.as_ref().map(Lift::waist) {
-            self.slide = crate::slide::Slide::new(low.iter().map(|v| all[*v as usize]).chain(body.iter().flatten().map(|v| all[*v as usize])), middle, from);
+            self.slide = crate::slide::Slide::new(all, body.iter().flatten().copied(), middle, from);
         }
         let place: HashMap<usize, &Point> = self.points.iter().map(|p| (p.v, p)).collect();
         let cloth = Over::new(&skin, made, tris, |v| place.get(&v).map(|p| (p.free, p.out)));
@@ -307,16 +307,16 @@ impl Sway {
 
     /// Goes up with the air when she falls, last of all. `fall`: how fast, m/s. `made`, `hang` and `out` are of all clothes, and
     /// `near` the same of each mesh seen from close by, with which points of `made` each of its points follows.
-    pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
+    pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], skin: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
         let Some(l) = &self.lift else { return };
         if !is_on() { (x.1, x.3) = (Up::default(), 0.0); return }
         x.1.go_with(fall, l.upright(hang), dt.min(PAUSE));
         x.3 = match &self.slide { Some(_) => crate::slide::next(x.3, dt), None => 0.0 };
         if x.3 > 0.0 && let Some(s) = &self.slide {
             crate::slide::seen();
-            let (hips, r, u) = (l.hips(hang), self.mine.clone(), x.3);
-            s.set(u, hips, &made[r.clone()], |v| hang[r.start + v], &mut out[r.clone()]);
-            near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| s.set(u, hips, made, hang, out));
+            let (r, u) = (self.mine.clone(), x.3);
+            s.set(u, skin, &made[r.clone()], |v| hang[r.start + v], &mut out[r.clone()]);
+            near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| s.set(u, skin, made, hang, out));
             return;
         }
         if !x.1.is() { return }
