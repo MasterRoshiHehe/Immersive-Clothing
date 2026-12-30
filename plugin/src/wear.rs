@@ -62,6 +62,8 @@ pub struct Part {
 /// A garment that lies on the breasts is held by the game's own sheet to where they would be without us: points higher up than
 /// this are taken from it. What hangs further down flutters on.
 pub const TAKEN: f32 = 0.05;
+/// Cloth from the chest that reaches below this hangs from her breasts, m over her waist.
+const DRAPES_BELOW: f32 = -0.05;
 
 /// The two streams the game lights a mesh by, see `shade`: where they are after `points`, and what was in them.
 #[derive(Clone, Debug)]
@@ -496,7 +498,9 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         shape.chest = !hers && is != Is::Other && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
         shape.cups = shape.chest && is == Is::Skin;
         crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
-        crate::bridge::note_drape(&shape.drawables, towel);
+        // One rule for all that covers her chest and goes on down below her hips.
+        let long = shape.chest && shape.across.is_some() && shape.made.iter().any(|p| p.z < DRAPES_BELOW);
+        crate::bridge::note_drape(&shape.drawables, towel || long);
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {
