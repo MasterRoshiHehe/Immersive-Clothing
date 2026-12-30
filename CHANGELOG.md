@@ -2,6 +2,13 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.28**: Smaller bikini cups and more squeeze. Needs Immersive Bodies build 97 or newer.
+- **0.3.27**: Towels and long tops hang taut over belly and hips.
+- **0.3.26**: The worn towel is one towel again.
+- **0.3.25**: A friend's three bikini fixes: a straight string between the cups, a hip line above a bikini bottom, no long shards after a race or reload. Towel drape.
+- **0.3.24**: Tells Immersive Bodies when a skirt is down.
+- **0.3.23**: Number pad 3 slides a short skirt down and up (a test).
+- **0.3.22**: The bath towel is cloth.
 - **0.3.21**: The skirt no longer tears into black shapes from a distance. What swings is a list you can add to (`physics.txt`).
 - **0.3.20**: All of the pleated skirt below its waistband swings, also from walking, stopping and turning.
 - **0.3.19**: The skirt goes all the way up in a fall, and sooner.
