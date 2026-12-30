@@ -17,6 +17,7 @@ pub mod arms;
 pub mod even;
 pub mod lid;
 pub mod lift;
+pub mod slide;
 pub mod lining;
 pub mod tent;
 pub mod ride;

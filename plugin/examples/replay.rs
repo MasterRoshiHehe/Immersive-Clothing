@@ -348,6 +348,8 @@ fn main() {
     println!("the two descriptions of the skeleton differ by {:.6}", check(c.data, &mine, &rest).unwrap());
     // PHYSICS="line|line": more lines of physics.txt.
     if let Ok(more) = std::env::var("PHYSICS") { println!("{}", ogc_cloth::physics::take(&more.replace('|', "\n"))) }
+    // SLIDE=1: the skirt is on its way down from the start.
+    if std::env::var("SLIDE").is_ok() { ogc_cloth::slide::ON.store(true, std::sync::atomic::Ordering::Relaxed) }
     let found_all: Vec<Vec<ogc_cloth::garment::Model>> = c.found.iter().map(|f| f.models.clone()).collect();
     let mut worn = wear::read_worn(&c.found, &rest.0);
     if let Ok(only) = std::env::var("CLOTH") {

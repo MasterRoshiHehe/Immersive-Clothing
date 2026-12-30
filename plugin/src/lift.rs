@@ -132,6 +132,7 @@ pub struct Lift {
     lines: Vec<Line>,
     /// What its waistband hangs on: her hips.
     hips: Vec<usize>,
+    from: f32,
 }
 
 /// The lines in one frame, each point with how far out, how high and how far turned.
@@ -196,7 +197,7 @@ impl Lift {
             let s = (from - held[k]) / down;
             Line { out: top[k] + wider * s, high: held[k], opens: wider.atan2(down), long: (1.0 - s).max(0.0) * down.hypot(wider) }
         }).collect();
-        Some(Lift { middle, lines, hips: belt })
+        Some(Lift { middle, lines, hips: belt, from })
     }
 
     /// How long the part is that lifts, cm, in the middle.
@@ -204,7 +205,12 @@ impl Lift {
         self.lines.iter().map(|l| l.long).sum::<f32>() / AROUND as f32 * 100.0
     }
 
-    fn hips(&self, hang: &[Aff]) -> Aff {
+    /// The middle of its waistband, and how high that is.
+    pub fn waist(&self) -> ([f32; 2], f32) {
+        (self.middle, self.from)
+    }
+
+    pub fn hips(&self, hang: &[Aff]) -> Aff {
         let n = 1.0 / self.hips.len() as f32;
         let mut hips = Aff { m: [V3::ZERO; 3], t: V3::ZERO };
         for v in &self.hips {

@@ -132,6 +132,7 @@ pub struct Sway {
     /// Its place among all clothes, and how it goes up.
     mine: Range<usize>,
     lift: Option<Lift>,
+    slide: Option<crate::slide::Slide>,
 }
 
 /// The skin under cloth that lies right over it, and which of her points that is made of. A leg comes forward under it and cloth
@@ -244,7 +245,7 @@ impl Sway {
             if kind.whole { out = V3 { z: 0.0, ..made[v] - middle } }
             Some(Point { v, below: from - made[v].z, down, around: made[v].x.atan2(-made[v].y), free, out: out.normalized(), room, own })
         }).collect::<Vec<_>>();
-        (!points.is_empty()).then_some(Sway { kind, points, hers: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
+        (!points.is_empty()).then_some(Sway { kind, points, hers: None, slide: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
     }
 
     /// `skin`: all of hers as made, `body`: its faces without the arms. `made` and `tris`: of all clothes. `near`: of each mesh seen
@@ -258,7 +259,11 @@ impl Sway {
         let mut low = Vec::new();
         let faces: Vec<[u32; 3]> = body.iter().filter(|t| t.iter().all(|v| close(*v))).map(|t| t.map(|v| *at.entry(v).or_insert_with(|| { low.push(v); low.len() as u32 - 1 }))).collect();
         if faces.is_empty() { return self }
-        let skin = Body::new(low.len(), &faces, &low.iter().map(|v| skin[*v as usize]).collect::<Vec<_>>());
+        let all = skin;
+        let skin = Body::new(low.len(), &faces, &low.iter().map(|v| all[*v as usize]).collect::<Vec<_>>());
+        if let Some((middle, from)) = self.lift.as_ref().map(Lift::waist) {
+            self.slide = crate::slide::Slide::new(low.iter().map(|v| all[*v as usize]).chain(body.iter().flatten().map(|v| all[*v as usize])), middle, from);
+        }
         let place: HashMap<usize, &Point> = self.points.iter().map(|p| (p.v, p)).collect();
         let cloth = Over::new(&skin, made, tris, |v| place.get(&v).map(|p| (p.free, p.out)));
         let near = near.enumerate().filter_map(|(i, (made, tris, of))| {
@@ -294,8 +299,15 @@ impl Sway {
     /// `near` the same of each mesh seen from close by, with which points of `made` each of its points follows.
     pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
         let Some(l) = &self.lift else { return };
-        if !is_on() { x.1 = Up::default(); return }
+        if !is_on() { (x.1, x.3) = (Up::default(), 0.0); return }
         x.1.go_with(fall, l.upright(hang), dt.min(PAUSE));
+        x.3 = match &self.slide { Some(_) => crate::slide::next(x.3, dt), None => 0.0 };
+        if x.3 > 0.0 && let Some(s) = &self.slide {
+            let (hips, r, u) = (l.hips(hang), self.mine.clone(), x.3);
+            s.set(u, hips, &made[r.clone()], |v| hang[r.start + v], &mut out[r.clone()]);
+            near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| s.set(u, hips, made, hang, out));
+            return;
+        }
         if !x.1.is() { return }
         let bent = l.bend(&x.1, hang);
         let r = self.mine.clone();
@@ -323,7 +335,7 @@ impl Sway {
 
 /// One garment's swing: of each point how far it is from where it hangs, how fast that changes, where that was and how fast it went.
 #[derive(Default)]
-pub struct Swing(Vec<[V3; 4]>, Up, f32);
+pub struct Swing(Vec<[V3; 4]>, Up, f32, f32);
 
 /// What a spring makes of a way and a speed in `h` seconds, without any force: exact, so that it never runs away.
 fn spring(k: &Kind, h: f32) -> [f32; 4] {

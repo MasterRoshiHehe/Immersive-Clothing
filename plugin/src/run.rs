@@ -41,6 +41,8 @@ const FAIR: u32 = 4;
 const PHONE: Duration = Duration::from_millis(100);
 /// The key for a clip report, Scroll Lock.
 const MARK: i32 = 0x91;
+/// Takes a skirt down and up again: number pad 3.
+const SLIDE: i32 = 0x63;
 /// Held down this long it starts the trial of changed faces. (With Shift, as in 0.3.2, it never started in the real game.)
 const TRIAL: Duration = Duration::from_secs(2);
 const REPORT: Duration = Duration::from_secs(60);
@@ -210,6 +212,7 @@ pub fn run() -> ! {
     let mut worn_since = now;
     let mut figure: Option<host::Figure> = None;
     let mut key = false;
+    let mut slide_held = false;
     let mut pressed = None;
     let (tell_mark, marks) = std::sync::mpsc::channel::<String>();
     let mut player = None;
@@ -447,6 +450,10 @@ pub fn run() -> ! {
         }
         marks.try_iter().for_each(|m| log.say(&m));
         let held = |key| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) } < 0;
+        if held(SLIDE) != slide_held {
+            slide_held = !slide_held;
+            if slide_held { log.say(&format!("slide test: {}", if crate::slide::ON.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) { "up" } else { "down" })) }
+        }
         let down = held(MARK);
         if !down { pressed = None } else if !key { pressed = Some(now) }
         if trial.is_none() && pressed.is_some_and(|p| now - p >= TRIAL) {
