@@ -60,6 +60,8 @@ const FARTHEST: f32 = 0.16;
 /// it so far to the sides, and less and less up to there. Only where the garment ends above the hips, as made: a long one lies on
 /// her belly and is not looked into from below.
 const BACK: f32 = 0.12;
+/// A towel comes back to her sooner: it hangs from her breasts and then follows her.
+const BACK_DRAPED: f32 = 0.45;
 const HANGS: [f32; 2] = [0.11, 0.17];
 const ENDS: [f32; 2] = [0.07, 0.02];
 
@@ -68,6 +70,8 @@ const ENDS: [f32; 2] = [0.07, 0.02];
 pub struct Rule {
     pub straight: bool,
     pub loose: f32,
+    /// It hangs from her breasts all the way, wherever it ends.
+    pub drapes: bool,
 }
 
 /// The part of one garment that lies over the front of the trunk.
@@ -323,14 +327,14 @@ impl Tent {
     pub fn lift(&self, m: &[Aff], on: &[Rule], at: impl Fn(usize) -> V3, out: &mut [V3]) {
         let Some(back) = m[self.chest].inverse() else { return };
         for f in &self.fronts {
-            let (rule, loose) = (on[f.piece], on[f.piece].loose * f.short);
+            let (rule, loose) = (on[f.piece], if on[f.piece].drapes { 1.0 } else { on[f.piece].loose * f.short });
             if !rule.straight && loose <= 0.0 {
                 continue;
             }
             let p: Vec<V3> = f.points.iter().map(|v| seen(back.point(at(*v as usize)))).collect();
             let mut to = p.clone();
             if rule.straight { f.straight(&p, &mut to) }
-            if loose > 0.0 { hang(loose, &f.tris, &mut to) }
+            if loose > 0.0 { hang(loose, if on[f.piece].drapes { BACK_DRAPED } else { BACK }, &f.tris, &mut to) }
             for ((v, p), to) in f.points.iter().zip(&p).zip(&to).filter(|v| v.0.1 != v.1) {
                 let d = *to - *p;
                 if d.is_finite() {
@@ -366,7 +370,7 @@ impl Front {
 }
 
 /// Lets the front of a loose top hang from where it is furthest forward, instead of in under the breasts.
-fn hang(loose: f32, tris: &[[u32; 3]], p: &mut [V3]) {
+fn hang(loose: f32, back: f32, tris: &[[u32; 3]], p: &mut [V3]) {
     let z = front(p, tris);
     let mut by = vec![0.0f32; W * H];
     for i in 0..W {
@@ -376,7 +380,7 @@ fn hang(loose: f32, tris: &[[u32; 3]], p: &mut [V3]) {
             let k = j * W + i;
             // Below the hem as at the hem: it lies in between two rows.
             if z[k].is_finite() {
-                line = (line - CELL * BACK).max(z[k]);
+                line = (line - CELL * back).max(z[k]);
                 last = (line - z[k]) * share;
             }
             by[k] = last;
@@ -587,7 +591,7 @@ mod tests {
         // Turned and moved: the same comes out.
         let m = [Trs { q: [0.0, 0.0, 0.6, 0.8], t: v3(1.0, 2.0, 3.0), s: v3(1.0, 1.0, 1.0) }.matrix()];
         let mut out = vec![V3::ZERO; made.len()];
-        t.lift(&m, &[Rule { straight: on, loose: 0.0 }], |v| m[0].point(made[v]), &mut out);
+        t.lift(&m, &[Rule { straight: on, ..Default::default() }], |v| m[0].point(made[v]), &mut out);
         out.iter_mut().for_each(|o| *o = m[0].undo_way(*o).unwrap());
         (made, out)
     }
@@ -627,7 +631,7 @@ mod tests {
         let (made, tris) = sheet(false, hills);
         let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         let m = [Trs { q: [0.0, 0.0, 0.0, 1.0], t: V3::ZERO, s: v3(1.0, 1.0, 1.0) }.matrix()];
-        let hung = |loose: f32| { let mut out = vec![V3::ZERO; made.len()]; t.lift(&m, &[Rule { straight: false, loose }], |v| made[v], &mut out); out };
+        let hung = |loose: f32| { let mut out = vec![V3::ZERO; made.len()]; t.lift(&m, &[Rule { straight: false, loose, drapes: false }], |v| made[v], &mut out); out };
         assert!(hung(0.0).iter().all(|d| *d == V3::ZERO));
         // Below the breast, 8 cm to the side and 13 cm up; the breast itself; and far to the side.
         let (by, at) = (hung(1.0), |x: i32, z: i32| ((z - 10) * 31 + x + 15) as usize);
@@ -641,7 +645,7 @@ mod tests {
         let (made, tris) = sheet(false, hills);
         let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         // The lowest row above the belly in the middle, and the neckline.
-        assert!([12, 38, 39].iter().all(|z| t.is_laid(((z - 10) * 31 + 15) as usize, &[Rule { straight: true, loose: 0.0 }])));
+        assert!([12, 38, 39].iter().all(|z| t.is_laid(((z - 10) * 31 + 15) as usize, &[Rule { straight: true, ..Default::default() }])));
         assert!(!t.is_laid((3 * 31 + 15) as usize, &[Rule::default()]));
     }
 }

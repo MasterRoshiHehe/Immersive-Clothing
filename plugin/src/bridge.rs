@@ -7,6 +7,19 @@ use std::sync::Mutex;
 const MOST: usize = 4096;
 
 static RULE: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
+/// Drawables that hang from her breasts however long they are: towels.
+static DRAPE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub fn note_drape(drawables: &[usize], does: bool) {
+    let mut all = DRAPE.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|d| !drawables.contains(d));
+    if does { all.extend_from_slice(drawables) }
+}
+
+pub fn drapes(drawables: &[usize]) -> bool {
+    let all = DRAPE.lock().unwrap_or_else(|e| e.into_inner());
+    drawables.iter().any(|d| all.contains(d))
+}
 
 #[cfg(windows)]
 fn ask() -> Option<extern "system" fn(u64) -> i32> {

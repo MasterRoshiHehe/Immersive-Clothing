@@ -490,10 +490,13 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         if !hers && !shape.trunk && (is != Is::Other || skin > SUIT) {
             shape.across = crate::tent::across(&shape.made, &shape.tris);
         }
-        let is = if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
+        // A towel is cloth however its mesh is rigged: taken for skin, each of its halves would lie around a breast of its own.
+        let towel = !hers && crate::sway::kind(&shape).is_some_and(|k| k.press > 0.0);
+        let is = if towel { Is::Cloth } else if is == Is::Other && shape.across.is_some() { Is::Skin } else { is };
         shape.chest = !hers && is != Is::Other && !shape.trunk && shape.made.iter().filter(|p| over(p)).count() > CUPS;
         shape.cups = shape.chest && is == Is::Skin;
         crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
+        crate::bridge::note_drape(&shape.drawables, towel);
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {

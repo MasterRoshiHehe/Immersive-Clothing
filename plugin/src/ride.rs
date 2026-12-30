@@ -776,7 +776,7 @@ impl Rig {
 
     /// Which garments run straight across the gap: by what the user chose, or else by their shape.
     pub fn straight(&self) -> Vec<Rule> {
-        self.pieces.iter().map(|(d, across)| Rule { straight: crate::bridge::chosen(d).unwrap_or(*across), loose: crate::bridge::loose(d) }).collect()
+        self.pieces.iter().map(|(d, across)| Rule { straight: crate::bridge::chosen(d).unwrap_or(*across), loose: crate::bridge::loose(d), drapes: crate::bridge::drapes(d) }).collect()
     }
 
     /// How far each point of the clothes and then of the skin is to go in this pose, forward between the breasts and back at open

@@ -25,3 +25,5 @@ wear skirtpencil_fr1_008 1902 1781 pleats often=1.4 most=0.13
 ; A thick terry bath towel. It is held around her breasts and pressed into them; a small size only makes it shorter.
 fabric towel weight=450 stiff=1.2 calm=0.35 share=0.18 bend=1.4
 wear towelshower_fr1_000 2406 3283 towel press=0.82 short=0.28 from=0.14 lifts=0
+; The same towel as the game itself has it when she wears it (read from its log, 30 Dec 2026).
+wear towelshower_fr1_000_worn 2530 3435 towel press=0.82 short=0.28 from=0.14 lifts=0
