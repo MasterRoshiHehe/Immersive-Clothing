@@ -303,6 +303,7 @@ impl Sway {
         x.1.go_with(fall, l.upright(hang), dt.min(PAUSE));
         x.3 = match &self.slide { Some(_) => crate::slide::next(x.3, dt), None => 0.0 };
         if x.3 > 0.0 && let Some(s) = &self.slide {
+            crate::slide::seen();
             let (hips, r, u) = (l.hips(hang), self.mine.clone(), x.3);
             s.set(u, hips, &made[r.clone()], |v| hang[r.start + v], &mut out[r.clone()]);
             near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| s.set(u, hips, made, hang, out));

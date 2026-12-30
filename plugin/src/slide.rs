@@ -1,6 +1,6 @@
 //! A skirt taken off: it slides down her legs, as wide as they are where it passes, and lies bunched at her ankles. Pressed again
 //! it comes up. A test before undressing uses it (key in `run`).
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use ogc::math::V3;
 use rayon::prelude::*;
@@ -19,6 +19,26 @@ const OFF: f32 = 0.01;
 /// The lowest it goes, above the lowest of her, m, and how much of its height is left there.
 const ANKLE: f32 = 0.10;
 const BUNCHED: f32 = 0.12;
+
+/// Milliseconds of the clock at which something was last seen not as made.
+static SEEN: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Said by the swing each frame a skirt is on its way or down.
+pub fn seen() {
+    SEEN.store(now(), Relaxed);
+}
+
+/// For vi_body: 1 while a skirt is off its place, so that the skin it covers as made is to be drawn.
+#[unsafe(no_mangle)]
+pub extern "system" fn ogc_cloth_slid() -> i32 {
+    let at = SEEN.load(Relaxed);
+    (at != 0 && now() - at < 500) as i32
+}
 
 /// `u`, 0 as made to 1 all down, `dt` seconds further.
 pub fn next(u: f32, dt: f32) -> f32 {
