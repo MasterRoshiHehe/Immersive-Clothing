@@ -54,7 +54,7 @@ pub fn of(s: &Shape, trunk: &Shape) -> Option<impl Fn(&[V3], &[[u32; 3]]) -> Vec
 }
 
 /// The words of a list to change so that these faces are not drawn: all three corners on one point.
-fn words(b: &[u8], out: &[bool]) -> Option<Words> {
+pub(crate) fn words(b: &[u8], out: &[bool]) -> Option<Words> {
     let list = 12 + 16 * usize::from(u16::from_le_bytes([*b.first()?, *b.get(1)?]));
     out.iter().enumerate().filter(|o| *o.1).map(|(i, _)| {
         let at = list + 4 * i;

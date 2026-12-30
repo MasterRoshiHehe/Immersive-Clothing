@@ -67,6 +67,39 @@ pub fn pieces(person: usize) -> Vec<Piece> {
     list().unwrap_or_default()
 }
 
+/// Regions of a skin, by number.
+pub type Regions = [u64; 4];
+/// Her body from the waist down.
+pub const LOWERS: u32 = 0x4492_5BFD;
+
+/// The regions of this part of a person that the game leaves out because clothes cover them, at any distance. `None`: not
+/// understood. How it is kept is Immersive Bodies' work (`top_press/bare.rs`, GPL-3).
+pub fn left_out(person: usize, slot: u32) -> Option<Regions> {
+    const PART_INFO: usize = 0x110;
+    const NEAR: usize = 36;
+    const LIST: usize = 0xA8;
+    let look = pointer(pointer(person + DRAW_HANDLER)? + LOOK)?;
+    let count = |at: usize| read::<u32>(look + at).filter(|n| (1..=MAX_PIECES).contains(n));
+    let (parts, info) = (count(0x0C)?.min(count(0x1C)?) as usize, pointer(look + 0x20)?);
+    let part = (0..parts).find(|i| read::<u32>(info + i * PART_INFO + 0x1C) == Some(slot))?;
+    let part = pointer(look + 0x10)? + part * 0x10;
+    // `Some(None)`: this part has no such list, nothing is left out by it.
+    let list = |number: usize, lists: usize, count: usize, size: usize| -> Option<Option<usize>> {
+        let number = read::<u32>(part + number)?;
+        if number == u32::MAX { return Some(None) }
+        let (lists, n) = (pointer(look + lists)?, read::<u16>(look + count).filter(|n| u32::from(*n) <= MAX_PIECES)?);
+        (0..usize::from(n)).map(|i| lists + i * size).find(|l| read::<u32>(*l) == Some(number)).map(Some)
+    };
+    let mut out = Regions::default();
+    let mut and = |at: usize| read::<Regions>(at).map(|r| out.iter_mut().zip(r).for_each(|(o, r)| *o |= r));
+    if let Some(l) = list(0x04, 0x60, 0x68, NEAR)? { and(l + 4)? }
+    if let Some(l) = list(0, 0x78, 0x80, LIST)? {
+        let (levels, n) = (pointer(l + 0x10)?, read::<u8>(l + 0x0C).filter(|n| *n <= 8)?);
+        for i in 0..usize::from(n) { and(levels + i * NEAR + 4)? }
+    }
+    Some(out)
+}
+
 pub fn geometry(at: usize) -> Option<Geometry> {
     let buffer = pointer(at + 8)?;
     let points = pointer(buffer + 0x18)?;
@@ -182,5 +215,41 @@ impl Packing {
         };
         let (a, b, c) = (f(0, 16_777_215.0), f(1, 16_777_215.0), f(2, 65_535.0));
         (b & 0xFF | a << 8 | (b >> 8) << 32 | c << 48, out)
+    }
+}
+
+#[cfg(test)]
+mod left_out_tests {
+    use super::*;
+
+    #[test]
+    fn regions_left_out_from_near_and_far_are_put_together() {
+        fn put<T: Copy>(b: &mut [u64], at: usize, v: T) { unsafe { b.as_mut_ptr().cast::<u8>().add(at).cast::<T>().write_unaligned(v) } }
+        let of = |b: &Vec<u64>| b.as_ptr() as usize;
+        let [mut person, mut handler, mut look, mut info, mut lists, mut near, mut far, mut levels] = [0x40usize, 0x160, 0x90, 0x330, 0x40, 0x60, 0x160, 0x60].map(|n| vec![0u64; n / 8]);
+        put(&mut person, DRAW_HANDLER, of(&handler));
+        put(&mut handler, LOOK, of(&look));
+        for (at, v) in [(0x0C, 3u32), (0x1C, 3)] { put(&mut look, at, v) }
+        for (at, v) in [(0x10, &lists), (0x20, &info), (0x60, &near), (0x78, &far)] { put(&mut look, at, of(v)) }
+        for at in [0x68, 0x80] { put(&mut look, at, 2u16) }
+        put(&mut info, 2 * 0x110 + 0x1C, LOWERS);
+        put(&mut lists, 0x20, 8u32);
+        put(&mut lists, 0x24, 5u32);
+        put(&mut near, 36, 5u32);
+        put(&mut near, 40, [1u64, 0, 0, 0]);
+        put(&mut far, 0xA8, 8u32);
+        put(&mut far, 0xA8 + 0x0C, 2u8);
+        put(&mut far, 0xA8 + 0x10, of(&levels));
+        put(&mut levels, 4, [0u64, 2, 0, 0]);
+        put(&mut levels, 40, [0u64, 0, 0, 1 << 63]);
+        let at = of(&person);
+        assert_eq!(left_out(at, LOWERS), Some([1, 2, 0, 1 << 63]));
+        assert_eq!(left_out(at, 7), None);
+        // No list from near by.
+        put(&mut lists, 0x24, u32::MAX);
+        assert_eq!(left_out(at, LOWERS), Some([0, 2, 0, 1 << 63]));
+        // A list that is not there is not understood.
+        put(&mut lists, 0x20, 9u32);
+        assert_eq!(left_out(at, LOWERS), None);
     }
 }

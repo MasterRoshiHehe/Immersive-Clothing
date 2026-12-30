@@ -35,10 +35,10 @@ struct Strap { cuts: Vec<Vec<(u32, u32, f32)>>, points: Vec<(u32, f32)> }
 #[derive(Default)]
 pub struct Straps(Vec<Strap>);
 
-struct Cut { at: Vec<(u32, u32, f32)>, mid: V3, wide: f32 }
+pub struct Cut { pub at: Vec<(u32, u32, f32)>, pub mid: V3, pub wide: f32 }
 
 /// Where a level plane goes through the garment, one for each piece that hangs together there.
-fn cuts(made: &[V3], tris: &[[u32; 3]], z: f32) -> Vec<Cut> {
+pub fn cuts(made: &[V3], tris: &[[u32; 3]], z: f32) -> Vec<Cut> {
     let mut of = HashMap::<(u32, u32), usize>::new();
     let mut at = Vec::new();
     let mut to: Vec<usize> = Vec::new();
@@ -87,7 +87,7 @@ fn place(x: &[V3], (a, b, t): &(u32, u32, f32)) -> V3 {
     x[*a as usize] * (1.0 - t) + x[*b as usize] * *t
 }
 
-fn middle(x: &[V3], cut: &[(u32, u32, f32)]) -> V3 {
+pub fn middle(x: &[V3], cut: &[(u32, u32, f32)]) -> V3 {
     let p = cut.iter().map(|c| place(x, c));
     let (lo, hi) = p.fold((V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }, V3 { x: f32::MIN, y: f32::MIN, z: f32::MIN }), |(a, b), p| {
         (V3 { x: a.x.min(p.x), y: a.y.min(p.y), z: a.z.min(p.z) }, V3 { x: b.x.max(p.x), y: b.y.max(p.y), z: b.z.max(p.z) })

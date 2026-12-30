@@ -93,6 +93,9 @@ pub struct Shape {
     pub across: Option<bool>,
     /// Her own trunk.
     pub trunk: bool,
+    /// Her own skin from the waist down, and whether it is a part of her body at all.
+    pub lower: bool,
+    pub hers: bool,
     /// Tight too and lies over the breasts: it is kept over the skin.
     pub cups: bool,
     /// Some of it lies over the breasts, like an open jacket that is too narrow to cover them.
@@ -122,7 +125,7 @@ pub struct Near {
 }
 
 /// One of a mesh's streams, `size` bytes a point.
-fn stream(g: &Geometry, all: &[u8], slot: u8) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn stream(g: &Geometry, all: &[u8], slot: u8) -> Option<(Vec<u8>, usize)> {
     let s = g.streams.iter().find(|s| s.slot == slot)?;
     let (at, size) = (s.at as usize, s.size as usize);
     Some((all.get(at..at + size * g.count)?.to_vec(), size))
@@ -385,6 +388,9 @@ pub struct Worn {
     pub soon: bool,
     pub skin: Vec<Shape>,
     pub cloth: Vec<Shape>,
+    /// Parts of her body that nothing lies on, and what is worn that is left alone: only its shape as made.
+    pub body: Vec<Shape>,
+    pub others: Vec<(Vec<V3>, Vec<[u32; 3]>)>,
     /// Clothing bones as made. They come with the garments.
     pub bones: Vec<(u32, Made)>,
     pub said: Vec<String>,
@@ -479,6 +485,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         let hands = shape.hang.iter().filter(|h| h.iter().filter(|h| hand[h.0 as usize]).map(|h| h.1).sum::<f32>() > 0.5).count() > HANDS;
         let legs = shape.hang.iter().flatten().any(|h| h.1 > 0.0 && leg[h.0 as usize]);
         shape.trunk = hands && !legs;
+        (shape.lower, shape.hers) = (hers && legs && !hands, hers);
         shape.drawables = group.iter().map(|f| f.at).collect();
         if !hers && !shape.trunk && (is != Is::Other || skin > SUIT) {
             shape.across = crate::tent::across(&shape.made, &shape.tris);
@@ -523,7 +530,8 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         match is {
             Is::Cloth => out.cloth.push(shape),
             Is::Skin => out.skin.push(shape),
-            Is::Other => continue,
+            Is::Other if hers => { out.body.push(shape); continue }
+            Is::Other => { out.others.push((shape.made, shape.tris)); continue }
         }
         out.bones.extend(group.iter().flat_map(|f| f.bones.iter().copied()));
     }

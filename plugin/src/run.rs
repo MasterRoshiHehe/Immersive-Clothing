@@ -1,10 +1,11 @@
 //! The game's side: runs as a script, once a frame, and does as little as it can.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use crate::engine::{Engine, New, Ready, Source};
-use crate::garment::{BOX, BOX_WORDS, HEADER, Piece, pieces};
+use crate::bones::{Made, Skeleton};
+use crate::engine::{Engine, New, Ready, Source, sources};
+use crate::garment::{BOX, BOX_WORDS, HEADER, LOWERS, Piece, Regions, left_out, pieces};
 use crate::host;
 use crate::log::Log;
 use crate::mem::{bytes, read, write};
@@ -153,7 +154,14 @@ struct Outfit {
     whole: VecDeque<usize>,
     /// Bones by name with their slots.
     named: Vec<(u32, usize)>,
+    /// The bones the solver asked for, those of the clothes as made, where they were found last, and whether they are lost now.
+    names: Vec<u32>,
+    made: HashMap<u32, Made>,
+    from: Vec<Source>,
+    lost: bool,
     lids: Option<Lids>,
+    /// The extra faces of her upper skin that are left out, and what the game left out of the lower one then.
+    seam: Option<(Lids, Option<Regions>)>,
     /// Since when it is worn, until it was shown for the first time.
     put_on: Option<Instant>,
 }
@@ -275,6 +283,7 @@ pub fn run() -> ! {
                     o.tell(&log, &mut cost);
                 }
                 gone.extend(o.lids);
+                gone.extend(o.seam.map(|s| s.0));
                 left.extend(o.meshes.into_iter().filter(|m| m.ours || m.took || !m.lit.is_empty()));
             }
             let rest = if swapped || person.is_none() { QUIET } else if paused { REST } else { Duration::ZERO };
@@ -315,6 +324,10 @@ pub fn run() -> ! {
             }
             let on = settings.enabled && lucia;
             let worn = pieces(person);
+            if let Some(o) = &mut outfit && o.seam.as_ref().is_some_and(|s| left_out(o.person, LOWERS) != s.1) {
+                o.seam = None;
+                log.say("the game leaves out other regions of her lower skin now, her upper one is whole again");
+            }
             let stands = outfit.as_mut().is_some_and(|o| on && !anew && o.worn == worn && if check || o.failed { o.still(&log) } else { true });
             if !stands && let Some(mut o) = outfit.take() {
                 if o.running {
@@ -338,16 +351,22 @@ pub fn run() -> ! {
                 && let Some(at) = host::skeleton(person)
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {
-                let engine = Engine::start(worn.clone(), s, pool.clone(), now - worn_since < PATIENT);
-                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), lids: None, put_on: Some(worn_since) });
+                let engine = Engine::start(person, worn.clone(), s, pool.clone(), now - worn_since < PATIENT);
+                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), names: Vec::new(), made: HashMap::new(), from: Vec::new(), lost: false, lids: None, seam: None, put_on: Some(worn_since) });
             }
         }
 
         let (Some(o), Some(renderer)) = (&mut outfit, renderer) else { continue };
         if let Some(ready) = o.engine.ready() {
-            let said = ready.and_then(|mut r| { let (said, lids) = (r.said.join("\n  "), std::mem::take(&mut r.lids)); o.bind(r).map(|()| (said, lids)) });
+            let said = ready.and_then(|mut r| { let (said, lids, seam) = (r.said.join("\n  "), std::mem::take(&mut r.lids), (std::mem::take(&mut r.seam), r.gone)); o.bind(r).map(|()| (said, lids, seam)) });
             match said {
-                Ok((mut said, lids)) => { o.lids = None; if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
+                Ok((mut said, lids, (seam, gone_then))) => {
+                    (o.lids, o.seam) = (None, None);
+                    // Clothes that came on since may have the game leave out more.
+                    if !seam.is_empty() {
+                        if left_out(o.person, LOWERS) == gone_then { o.seam = Some((Lids::new(seam, renderer), gone_then)) } else { said += "\n  the game leaves out other regions by now, her two skins at the hip are left as they are" }
+                    }
+                    if !lids.is_empty() { let l = Lids::new(lids, renderer); let (n, faces) = l.count(); said += &format!("\n  the inside of its hem is not drawn, {faces} faces of {n} meshes"); o.lids = Some(l) } log.say(&format!("outfit taken on, {}\n  {said}", if figure.is_some() { "on the figure that shows clothes" } else { "on the person played" })); o.engine.tune(settings.iterations, settings.parts); o.running = true }
                 Err(why) if !o.running && tries.as_ref().is_none_or(|t| t.0 != o.worn || t.1 < TRIES) => {
                     let n = tries.take().filter(|t| t.0 == o.worn).map_or(0, |t| t.1);
                     // What is said is long, and mostly the same each time.
@@ -366,7 +385,7 @@ pub fn run() -> ! {
         }
         if now >= next_pose {
             next_pose = now + BEAT;
-            if let Some(all) = crate::bones::Skeleton::read(o.skeleton).and_then(|s| s.now()) {
+            if o.bones_anew(&log) && let Some(all) = Skeleton::read(o.skeleton).and_then(|s| s.now()) {
                 press = crate::press::now(&press);
                 if axes.0 != o.person { axes = (o.person, Axes::default()) }
                 let place = if rides { None } else { host::place(o.person) };
@@ -395,7 +414,7 @@ pub fn run() -> ! {
         }
         if o.shown < WHOLE.len() && now - o.since > WHOLE[o.shown] {
             o.shown += 1;
-            o.lids.iter().for_each(|l| { l.show(); });
+            o.lids.iter().chain(o.seam.iter().map(|s| &s.0)).for_each(|l| { l.show(); });
             o.whole = (0..o.meshes.len()).collect();
         }
         // The meshes seen from close by all go in the same frame, or one garment would be a frame behind the other and
@@ -477,22 +496,44 @@ pub fn run() -> ! {
 impl Outfit {
     /// Finds the bones the solver asked for. Script only.
     fn bind(&mut self, r: Ready) -> Result<(), String> {
-        let s = crate::bones::Skeleton::read(self.skeleton).ok_or("the skeleton is gone")?;
-        let slot = |n: u32| host::bone(self.skeleton, n).and_then(|b| s.slot(b));
-        let from = r.names.iter().map(|n| {
-            if let Some(at) = slot(*n) {
-                return Ok(Source::Slot(at));
-            }
-            let made = r.made.get(n).ok_or_else(|| format!("bone {n:08x} is not known"))?;
-            let on = made.parent.and_then(slot).ok_or_else(|| format!("bone {n:08x} and the one it hangs on are not there"))?;
-            Ok(Source::On(on, made.local))
-        }).collect::<Result<Vec<_>, String>>()?;
-        self.named = r.names.iter().zip(&from).filter_map(|(n, s)| match s { Source::Slot(s) => Some((*n, *s)), Source::On(..) => None }).collect();
+        (self.names, self.made) = (r.names, r.made);
+        let from = self.find_bones()?;
+        self.take_bones(from);
         self.since = Instant::now();
         self.meshes = r.parts.into_iter().map(|(p, flat)| Mesh { now: p.as_was(), part: p, ours: false, flat, took: false, lit: Vec::new() }).collect();
         self.waiting = vec![None; self.meshes.len()];
-        self.engine.bones(from);
         Ok(())
+    }
+
+    fn find_bones(&self) -> Result<Vec<Source>, String> {
+        let table = Skeleton::read(self.skeleton).and_then(|s| s.table()).ok_or("the skeleton is gone")?;
+        sources(&self.names, &self.made, |n| host::bone(self.skeleton, n).and_then(|b| table.get(usize::try_from(b).ok()?).copied().flatten()))
+    }
+
+    fn take_bones(&mut self, from: Vec<Source>) {
+        self.named = self.names.iter().zip(&from).filter_map(|(n, s)| match s { Source::Slot(s) => Some((*n, *s)), Source::On(..) => None }).collect();
+        self.from.clone_from(&from);
+        self.engine.bones(from);
+    }
+
+    /// Before every pose: after a load or a race the game builds her skeleton anew while she wears the same, and her bones get
+    /// other numbers. With the old ones clothes hang on wrong bones and fly apart. `false`: they are not all there now, and no
+    /// pose is to be taken. Script only.
+    fn bones_anew(&mut self, log: &Log) -> bool {
+        let Some(at) = host::skeleton(self.person) else { return false };
+        self.skeleton = at;
+        match self.find_bones() {
+            Ok(from) => {
+                if from != self.from {
+                    let n = from.iter().zip(&self.from).filter(|(a, b)| a != b).count();
+                    log.say(&format!("the game numbered her bones anew, {n} of {} are found in other places now", from.len()));
+                    self.take_bones(from);
+                }
+                self.lost = false;
+            }
+            Err(why) => if !std::mem::replace(&mut self.lost, true) { log.say(&format!("her bones are not all there, waiting: {why}")) },
+        }
+        !self.lost
     }
 
     /// What it did and what that took since the last time.

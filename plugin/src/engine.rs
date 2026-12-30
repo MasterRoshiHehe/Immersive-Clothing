@@ -36,10 +36,20 @@ const ASK: Duration = Duration::from_millis(50);
 const OFF: f64 = 2e-4;
 
 /// Where a bone's place comes from: its slot in the game's list, or, for one the person lacks, the bone it hangs on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
     Slot(usize),
     On(usize, Trs),
+}
+
+/// Where each of these bones is found: by its own slot, or by that of the bone it hangs on.
+pub fn sources(names: &[u32], made: &HashMap<u32, Made>, slot: impl Fn(u32) -> Option<usize>) -> Result<Vec<Source>, String> {
+    names.iter().map(|n| {
+        if let Some(at) = slot(*n) { return Ok(Source::Slot(at)) }
+        let made = made.get(n).ok_or_else(|| format!("bone {n:08x} is not known"))?;
+        let on = made.parent.and_then(&slot).ok_or_else(|| format!("bone {n:08x} and the one it hangs on are not there"))?;
+        Ok(Source::On(on, made.local))
+    }).collect()
 }
 
 /// What the game's thread needs to know once a scene stands.
@@ -50,6 +60,9 @@ pub struct Ready {
     pub parts: Vec<(Part, Option<Vec<u8>>)>,
     /// The lids of short tops, not to be drawn.
     pub lids: Vec<(crate::garment::Geometry, crate::lid::Words)>,
+    /// What is left out of her upper skin, and the regions of the lower one the game left out then.
+    pub seam: Vec<(crate::garment::Geometry, crate::lid::Words)>,
+    pub gone: Option<crate::garment::Regions>,
     pub said: Vec<String>,
 }
 
@@ -106,7 +119,8 @@ pub struct Fall {
 #[derive(Default)]
 struct Desk {
     ready: Option<Result<Ready, String>>,
-    sources: Option<Vec<Source>>,
+    /// They change while an outfit is worn: after a load the game numbers her bones anew. The poses are always of these.
+    sources: Option<Arc<Vec<Source>>>,
     /// The newest pose first, and whether it is still to be worked on.
     poses: VecDeque<(Instant, Vec<u8>)>,
     /// How high she was with the newest one, in the world.
@@ -124,6 +138,14 @@ struct Desk {
     anew: bool,
     answer: Option<Answer>,
     load: Load,
+}
+
+impl Desk {
+    fn found(&mut self, from: Vec<Source>) {
+        self.sources = Some(Arc::new(from));
+        self.poses.clear();
+        (self.new, self.fresh) = (false, false);
+    }
 }
 
 /// The outfit in the sizes it has at the moment.
@@ -250,12 +272,12 @@ fn guarded(s: &Shared, work: impl FnOnce()) {
 }
 
 impl Engine {
-    pub fn start(worn: Vec<Piece>, skeleton: Skeleton, pool: Arc<rayon::ThreadPool>, patient: bool) -> Engine {
+    pub fn start(person: usize, worn: Vec<Piece>, skeleton: Skeleton, pool: Arc<rayon::ThreadPool>, patient: bool) -> Engine {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         std::thread::spawn(move || {
             crate::calm();
-            guarded(&s, || pool.install(|| work(&s, &worn, skeleton, patient)));
+            guarded(&s, || pool.install(|| work(&s, person, &worn, skeleton, patient)));
         });
         Engine(shared)
     }
@@ -269,8 +291,9 @@ impl Engine {
         self.0.desk().ready.take()
     }
 
+    /// Where the bones are found from now on. The poses left before go: in them they were in other places.
     pub fn bones(&self, from: Vec<Source>) {
-        self.0.desk().sources = Some(from);
+        self.0.desk().found(from);
     }
 
     /// Leaves a pose. One that was not taken yet is out of date.
@@ -298,7 +321,7 @@ impl Engine {
     }
 }
 
-fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
+fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, patient: bool) {
     let clock = Instant::now();
     let (made, mut said) = set_up(worn, skeleton, patient);
     let mut sizes = Vec::new();
@@ -317,9 +340,12 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
         }
     };
     said.append(&mut scene.said);
+    let gone = crate::garment::left_out(person, crate::garment::LOWERS);
+    let (seam, what) = crate::seam::all(&read.worn, gone);
+    said.extend(what);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), said,
+        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), seam, gone, said,
     }));
     let (names, meshes): (Vec<u32>, Vec<usize>) = (scene.names.clone(), set.targets.iter().map(|t| t.part.at.points).collect());
     let mut set = Arc::new(set);
@@ -337,19 +363,15 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
         }
     }));
     let mut asked = Instant::now();
-    let mut sources: Vec<Source> = Vec::new();
     for round in 1.. {
-        let (all, press) = {
+        let (all, sources, press) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
                     return;
                 }
-                if let Some(from) = d.sources.as_ref().filter(|_| sources.is_empty()) {
-                    sources = from.clone();
-                }
-                if !sources.is_empty() && std::mem::take(&mut d.new) && let Some((_, p)) = d.poses.front() {
-                    break (p.clone(), d.press.clone());
+                if let Some(from) = d.sources.clone() && std::mem::take(&mut d.new) && let Some((_, p)) = d.poses.front() {
+                    break (p.clone(), from, d.press.clone());
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -395,24 +417,20 @@ fn work(s: &Arc<Shared>, worn: &[Piece], skeleton: Skeleton, patient: bool) {
 fn ride(s: &Shared) {
     let mut last: Vec<Vec<u64>> = Vec::new();
     let mut shown: Option<Arc<Set>> = None;
-    let mut sources: Vec<Source> = Vec::new();
     let (mut rider, mut trembling) = (Rider::default(), Trembling::default());
     let mut far = 0;
     let mut one: Option<Fall> = None;
     let (mut falls, mut before) = (Falls::default(), None::<Instant>);
     let mut moves = Moves::default();
     loop {
-        let (all, press, high, place, (round, held, set)) = {
+        let (all, sources, press, high, place, (round, held, set)) = {
             let mut d = s.desk();
             loop {
                 if s.stop.load(Relaxed) {
                     return;
                 }
-                if let Some(from) = d.sources.as_ref().filter(|_| sources.is_empty()) {
-                    sources = from.clone();
-                }
-                if !sources.is_empty() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
-                    break (d.poses.clone(), d.press.clone(), d.high, d.place, held);
+                if let Some(from) = d.sources.clone() && let Some(held) = d.held.clone() && std::mem::take(&mut d.fresh) {
+                    break (d.poses.clone(), from, d.press.clone(), d.high, d.place, held);
                 }
                 d = s.bell.wait(d).unwrap_or_else(|e| e.into_inner());
             }
@@ -479,5 +497,45 @@ fn ride(s: &Shared) {
             if f.since < 0.3 { one = Some(f) } else if f.fast > 1.5 && l.falls.len() < 20 { f.cuts = rider.cuts - f.cuts.min(rider.cuts); l.falls.push(f) }
         }
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
+    }
+}
+
+#[cfg(test)]
+mod bones_move {
+    use super::*;
+    use ogc::math::v3;
+
+    fn pose(at: &[f32]) -> Vec<u8> {
+        at.iter().flat_map(|x| [0.0, 0.0, 0.0, 1.0, *x, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0f32]).flat_map(f32::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn after_the_game_numbers_her_bones_anew_no_pose_is_read_with_the_old_numbers() {
+        let e = Engine(Arc::new(Shared::default()));
+        let left = |e: &Engine| { let d = e.0.desk(); (d.poses.len(), d.new, d.fresh, d.sources.clone().unwrap()) };
+        e.bones(vec![Source::Slot(1)]);
+        e.pose(pose(&[1.0, 2.0, 3.0]), Arc::default(), None, None);
+        e.pose(pose(&[1.0, 2.0, 3.0]), Arc::default(), None, None);
+        assert_eq!((left(&e).0, left(&e).1, left(&e).2), (2, true, true));
+        // A bone came in before it.
+        e.bones(vec![Source::Slot(2)]);
+        assert_eq!((left(&e).0, left(&e).1, left(&e).2), (0, false, false));
+        e.pose(pose(&[1.0, 9.0, 2.0]), Arc::default(), None, None);
+        let d = e.0.desk();
+        let now = poses(&d.poses[0].1, d.sources.as_ref().unwrap()).unwrap();
+        assert_eq!((d.poses.len(), now[0].t), (1, v3(2.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn bones_with_other_numbers_are_other_sources_also_the_ones_that_only_hang_on_them() {
+        let local = Trs { q: [0.0, 0.0, 0.0, 1.0], t: v3(0.0, 0.0, 0.1), s: v3(1.0, 1.0, 1.0) };
+        let made = HashMap::from([(7, Made { parent: Some(5), local })]);
+        let of = |slots: &[(u32, usize)]| sources(&[5, 7], &made, |n| slots.iter().find(|s| s.0 == n).map(|s| s.1));
+        let first = of(&[(5, 550)]).unwrap();
+        assert_eq!(first, [Source::Slot(550), Source::On(550, local)]);
+        assert_eq!(of(&[(5, 550)]).unwrap(), first);
+        assert_eq!(of(&[(5, 553)]).unwrap(), [Source::Slot(553), Source::On(553, local)]);
+        assert_eq!(of(&[(5, 553), (7, 719)]).unwrap(), [Source::Slot(553), Source::Slot(719)]);
+        assert!(of(&[(7, 719)]).is_err());
     }
 }

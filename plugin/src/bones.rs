@@ -231,6 +231,13 @@ impl Skeleton {
         read::<i16>(at).filter(|s| *s >= 0 && (*s as usize) < self.slots).map(|s| s as usize)
     }
 
+    /// The slots of all bones by their numbers, read at once.
+    pub fn table(&self) -> Option<Vec<Option<usize>>> {
+        let n = read::<i32>(self.at + 0x1D4).filter(|n| (1..=4096).contains(n))? as usize;
+        let all = bytes(self.places + self.slots * 0x60 + 0x30, 2 * n)?;
+        Some(all.chunks_exact(2).map(|b| usize::try_from(i16::from_le_bytes([b[0], b[1]])).ok().filter(|s| *s < self.slots)).collect())
+    }
+
     /// The blocks of memory it is made of, for a copy of it.
     pub fn blocks(&self, take: &mut dyn FnMut(usize, usize)) {
         take(self.at, 0x400);
