@@ -742,21 +742,20 @@ impl Rig {
         // lie on the same sheet, each point of theirs for itself.
         for (w, x) in self.sways.iter().zip(swings.iter_mut()) {
             let Some(cloth) = &w.cloth else { continue };
-            let mine: std::collections::HashSet<usize> = cloth.points().collect();
+            let mine_in_order: Vec<usize> = cloth.points().collect();
+            let mine: std::collections::HashSet<usize> = mine_in_order.iter().copied().collect();
             let mut from = n;
             let near: Vec<(usize, usize)> = self.fine.iter().enumerate().filter_map(|(i, f)| {
                 let at = from;
                 from += f.made.len();
                 f.of.first().is_some_and(|o| mine.contains(&(o.0[0] as usize))).then_some((i, at))
             }).collect();
-            let meshes: Vec<(&[V3], Vec<V3>)> = near.iter().map(|&(i, at)| {
-                let f = &self.fine[i];
-                (f.made.as_slice(), (0..f.made.len()).map(|v| on_bones(&s.m, &f.hang[v]).point(f.made[v] + out[at + v])).collect())
-            }).collect();
+            let meshes: Vec<&[V3]> = near.iter().map(|&(i, _)| self.fine[i].made.as_slice()).collect();
             let lies = cloth.go(&mut x.4, |v| s.hang[v].point(self.made[v] + out[v]), &meshes, &s.bare, dt, (goes.w, goes.v * -0.6));
             for (k, lie) in lies.into_iter().enumerate() {
-                for (v, to) in lie {
+                for (v, to) in lie.into_iter().enumerate() {
                     if k == 0 {
+                        let v = mine_in_order[v];
                         if let Some(d) = crate::cloth::back(&s.hang[v], self.made[v], to) { out[v] = d }
                     } else {
                         let (i, at) = near[k - 1];
