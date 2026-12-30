@@ -182,10 +182,11 @@ pub struct Fit {
     pub cups: [V; 2],
 }
 
-/// Two cups with only a string between them get so much smaller in the smallest size (user 2026-12-30: 30 %), all of each as far
+/// Two cups with only a string between them get so much smaller in the smallest size (user 2026-12-30: 30 % by width, then 15 % more) and
+/// come to sit with their middles on her nipples, all of each as far
 /// as the first from its middle, and ever less up to the second, along her (metres, as made).
-const SHRINK: f32 = 0.30;
-const CUP: [f32; 2] = [0.075, 0.135];
+const SHRINK: f32 = 0.52;
+const CUP: [f32; 2] = [0.095, 0.165];
 /// Cloth across the middle of her front no higher than this is a string.
 const STRING: f32 = 0.015;
 /// Her breasts lie about so far from the line she is measured around.
@@ -405,7 +406,10 @@ impl Fit {
         let ((turn, far), (mid, _), c) = (polar(to), polar(self.sized(self.cups[side])), self.sized(self.cups[side]));
         let d = ((turn - mid) * OUT).hypot(to[2] - c[2]);
         let by = self.shrink * (1.0 - ease((d - CUP[0]) / (CUP[1] - CUP[0])));
-        let (t, z) = (turn + (mid - turn) * by, to[2] + (c[2] - to[2]) * by);
+        // All of the cup goes to the nipple of its side.
+        let there = by / SHRINK;
+        let (on, up) = (BREAST.copysign(mid) - mid, MIDDLE - c[2]);
+        let (t, z) = (turn + (mid - turn) * by + on * there, to[2] + (c[2] - to[2]) * by + up * there);
         let r = far - chest(turn, to[2]) + chest(t, z);
         [r * t.sin(), LINE - r * t.cos(), z]
     }
@@ -684,10 +688,13 @@ mod tests {
         };
         let (p, f) = top(0.004);
         let fit = Fit::new(&p, &f, 0.5);
-        assert!(fit.shrink > 0.29, "{fit:?}");
+        assert!(fit.shrink > 0.51, "{fit:?}");
+        // The middle of a cup is on her nipple.
+        let middle = fit.moved(fit.cups[0]);
+        assert!((polar(middle).0.abs() - BREAST).abs() < 0.03 && (middle[2] - MIDDLE).abs() < 0.004, "{middle:?}");
         let without = Fit { shrink: 0.0, ..fit };
         let wide = |fit: &Fit| (fit.moved(p[1])[0] - fit.moved(p[0])[0]).abs();
-        assert!((0.62..0.80).contains(&(wide(&fit) / wide(&without))), "{}", wide(&fit) / wide(&without));
+        assert!((0.38..0.60).contains(&(wide(&fit) / wide(&without))), "{}", wide(&fit) / wide(&without));
         assert_eq!(Fit::new(&p, &f, 1.0).shrink, 0.0);
         let (p, f) = top(0.050);
         assert_eq!(Fit::new(&p, &f, 0.5).shrink, 0.0);
