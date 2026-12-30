@@ -2,6 +2,11 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.33**: A sliding skirt moves with her legs. Not tried in game.
+- **0.3.32**: Cloth also works on Lucia beside a played Jason.
+- **0.3.31**: The whole towel is one hanging sheet.
+- **0.3.30**: The towel hangs below the bust. Lets Immersive Undress slide a skirt.
+- **0.3.29**: Narrower bikini cups centred on the nipples. Needs Immersive Bodies build 99.
 - **0.3.28**: Smaller bikini cups and more squeeze. Needs Immersive Bodies build 97 or newer.
 - **0.3.27**: Towels and long tops hang taut over belly and hips.
 - **0.3.26**: The worn towel is one towel again.

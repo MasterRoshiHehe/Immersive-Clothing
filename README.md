@@ -56,13 +56,12 @@ says which clothes swing and which lines are wrong. `swing=0` in `ogc-cloth.ini`
 
 ## Good to know
 
-- Only Lucia's clothes are changed. Jason keeps his as the game has them. After you switch
-  away from her, hers are put back in about 8 seconds.
+- Only Lucia's clothes are changed, also while you play Jason and she is in view. Jason keeps his as the game has them.
 - Everybody who wears the same piece as she does shows the same change.
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. That is rarer since 0.3.11, but it still happens.
-- 0.3.28 runs in the game without errors. The towel and bikini changes since 0.3.21 are not confirmed in play yet.
+- 0.3.33 is not tried in game yet. The towel and bikini changes since 0.3.21 are not confirmed in play.
 - Number pad 3 is a test key: it slides a short skirt with physics down and up.
 - Don't use 0.3.16: it stops working with a pleated skirt and a tight top.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
