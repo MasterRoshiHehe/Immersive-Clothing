@@ -16,6 +16,7 @@ use crate::bones::{Aff, Rest, Trs, joaat};
 use crate::garment::BOX_WORDS;
 use crate::cord::Cords;
 use crate::cups::Cups;
+use crate::hug::Hug;
 use crate::edge::Edge;
 use crate::press::Press;
 use crate::shade::{self, Slopes};
@@ -471,6 +472,13 @@ impl Scene {
                 suits.push((from as usize, s, w, at));
             }
         }
+        // A small top goes with the skin that is pressed in or out under it, as a layer of clothes does ([`Rig::follow`]).
+        let bare_trunk = Body::new(skin_made.len(), &trunk, &skin_made);
+        let tucked: Vec<(u32, [u32; 3], [f32; 3])> = suits.iter().filter(|s| !s.1.with_her.is_empty()).flat_map(|(from, s, w, at)| w.first.iter().zip(at).enumerate().filter_map(|(v, (&i, p))| {
+            let share = *s.with_her.get(i as usize).filter(|w| **w > 0.0)?;
+            let (t, w) = bare_trunk.on(*p, 0.1)?;
+            Some(((*from + v) as u32, t, w.map(|w| w * share)))
+        }).collect::<Vec<_>>()).collect();
         let garments = &worn.cloth;
         let welded: Vec<Welded> = garments.iter().map(|s| weld(&s.made, &s.tris)).collect();
         let laid: Vec<Vec<V3>> = worn.cloth.iter().zip(&welded).map(|(s, w)| lay(s, w)).collect();
@@ -597,6 +605,7 @@ impl Scene {
         let ring = cloth.mesh.v_nbr.clone();
         let chest = names.iter().position(|n| *n == joaat("BM_Spine4"));
         let from: Vec<usize> = (0..=order.len()).map(|l| cloth.layer.iter().filter(|k| (**k as usize) < l).count()).collect();
+        let at_chest: Vec<std::ops::Range<usize>> = order.iter().enumerate().filter(|(_, g)| worn.cloth[**g].chest).map(|(l, _)| from[l]..from[l + 1]).collect();
         let n = made.len();
         let (mut all_made, mut all_tris) = (made.clone(), tris.clone());
         all_made.extend(&skin_made);
@@ -639,6 +648,8 @@ impl Scene {
             }
             all
         };
+        // Of the tops whose near mesh is worked out too: where they lie above, and the faces of that mesh.
+        let (mut near_done, mut near_tops): (Vec<std::ops::Range<usize>>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
         let mut across = |s: &Shape, range: std::ops::Range<usize>, tris: &[[u32; 3]], laid: &[V3], layer: usize, w: &Welded, of: &mut Vec<_>, targets: &mut Vec<Target>| {
             let near = s.near.as_ref().filter(|_| s.across.is_some() || s.chest).map(|near| (near, weld(&near.made, &near.tris)));
             let mut all = follow(s, &names, w, laid, range.start as u32, layer, near.as_ref().map(|n| &n.1));
@@ -684,7 +695,15 @@ impl Scene {
                     Open::new((c, pieces.len() - 1), &made, &own.tris, 0..made.len(), |v| still.get(v).copied().unwrap_or(false), (&[skin_made.as_slice(), &all_made[..n]].concat(), &over_all(layer))).map(|o| o.on_top(on_top(layer)))
                 });
                 let cords = if s.cups && s.across != Some(true) && known { let still = stays(s, &own, near.parts.clone()); Cords::new(&made, &own.tris, |v| still.get(v).copied().unwrap_or(false), &skin_made, &trunk) } else { Cords::default() };
-                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_open(open).with_own(from_own, &own.tris).with_cords(cords, s.across.map(|_| pieces.len() - 1)));
+                if s.chest {
+                    // `total` has these points behind it already.
+                    let from = (total - made.len()) as u32;
+                    near_done.push(range.clone());
+                    near_tops.extend(own.tris.iter().map(|t| t.map(|v| v + from)));
+                }
+                // What is worn over another top lies on that, not on her.
+                let hug = if s.high && known && layer == 0 && cups.is_empty() { Hug::new(&made, &own.tris, &skin_made, &trunk) } else { Hug::default() };
+                fine.push(Fine::new(made, &own.tris, &made_body, stays(s, &own, near.parts.clone()), hang, of, tent, keep, guard).with_open(open).with_hug(hug).with_own(from_own, &own.tris).with_cords(cords, s.across.map(|_| pieces.len() - 1)));
             }
             targets.extend(all);
         };
@@ -745,15 +764,44 @@ impl Scene {
             let hers: Vec<[u32; 3]> = if kind.whole { skin_tris.iter().filter(|t| !t.iter().any(|v| skin_hang[*v as usize].iter().any(|h| h.1 > 0.0 && arm.get(h.0 as usize).is_some_and(|a| *a)))).copied().collect() } else { Vec::new() };
             // Not those of a tight top, which counts as part of her: its points are not among these.
             let clothes: Vec<[u32; 3]> = all_tris.iter().filter(|t| t.iter().all(|v| (*v as usize) < made.len())).copied().collect();
-            let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet))).map(|s| s.simulated(&made, from[l]..from[l + 1], || (0..skin_made.len() as u32).filter(|v| { let p = skin_made[*v as usize]; p.x.abs() < 0.25 || p.z > 0.2 }).filter(|v| skin_hang[*v as usize].iter().filter(|h| arm.get(h.0 as usize).is_some_and(|a| *a)).map(|h| h.1).sum::<f32>() < 0.3).collect()));
+            let s = crate::sway::Sway::new(kind, &made, from[l]..from[l + 1], tied, &Body::new(k as usize + made.len(), &under, &[skin_made.as_slice(), &made].concat())).map(|s| s.over(&skin_made, &hers, &made, &clothes, fine.iter().map(Fine::sheet))).map(|s| s.simulated(&made, from[l]..from[l + 1], || { let ours = |v: u32| { let p = skin_made[v as usize]; (p.x.abs() < 0.25 || p.z > 0.2) && skin_hang[v as usize].iter().filter(|h| arm.get(h.0 as usize).is_some_and(|a| *a)).map(|h| h.1).sum::<f32>() < 0.3 }; skin_tris.iter().filter(|t| t.iter().all(|v| ours(*v))).copied().collect() }));
             if let Some((n, room)) = s.as_ref().map(crate::sway::Sway::count) { said.push(format!("garment {g} swings: {n} points, {room:.1} cm of room under its hem{}, {kind:?}", s.as_ref().and_then(|s| s.lifts()).map_or(String::new(), |l| format!(", {l:.0} cm of it go up in a fall")))) }
             s
         }).collect();
         let hard = hard_of(&own, &made, &all_tris.iter().filter(|t| (t[0] as usize) < n).copied().collect::<Vec<_>>(), |v| held[v]);
+        // Every top over her breasts, whether it is worked as cloth or goes with her skin, as its near mesh draws it: the
+        // innermost is found over each point. One without a near mesh of its own counts by the mesh it is worked on.
+        let k = n as u32;
+        let seen_coarse = |t: &[u32; 3]| !near_done.iter().any(|r| r.contains(&(t[0] as usize)));
+        let tops: Vec<[u32; 3]> = suits.iter().filter(|s| s.1.cups).filter(|s| !near_done.iter().any(|r| r.contains(&(n + s.0))))
+            .flat_map(|(from, _, w, _)| w.tris.iter().map(move |t| t.map(|v| v + *from as u32 + k)))
+            .chain(tris.iter().filter(|t| at_chest.iter().any(|r| r.contains(&(t[0] as usize)))).filter(|t| seen_coarse(t)).copied())
+            .chain(near_tops).collect();
+        let wall_made = [made.as_slice(), &skin_made].concat();
+        let all: Vec<V3> = wall_made.iter().copied().chain(fine.iter().flat_map(|f| f.made.iter().copied())).collect();
+        let wall = crate::wall::Wall::new(&all, &trunk.iter().map(|t| t.map(|v| v + k)).collect::<Vec<_>>(), &tops);
+        if wall.count() > 0 { said.push(format!("{} points of her skin lie under a top at the chest, its room is told to vi_body", wall.count())) }
         let body = Body::new(skin_made.len(), &outermost(&skin_made, &skin_tris, &cups), &skin_made);
         let sim = Sim::new(cloth, &made);
+        // A string bikini top, whether it is worked as cloth or goes with her skin.
+        let untie = {
+            let clothes = order.iter().enumerate().find(|(_, g)| crate::drop::is_one(&garments[**g].drawables, &garments[**g].made, &garments[**g].tris)).map(|(l, _)| {
+                let range = from[l]..from[l + 1];
+                let points: Vec<u32> = range.clone().map(|v| v as u32).collect();
+                let tris: Vec<[u32; 3]> = all_tris.iter().filter(|t| range.contains(&(t[0] as usize))).copied().collect();
+                (points, tris)
+            });
+            let suit = suits.iter().find(|s| crate::drop::is_one(&s.1.drawables, &s.1.made, &s.1.tris)).map(|(at, _, w, _)| {
+                let at = (made.len() + at) as u32;
+                ((0..w.first.len() as u32).map(|v| v + at).collect::<Vec<u32>>(), w.tris.iter().map(|t| t.map(|v| v + at)).collect())
+            });
+            let first: Vec<u32> = fine.iter().map(Fine::first).collect();
+            let posed = [made.as_slice(), &skin_made].concat();
+            clothes.or(suit).and_then(|(points, tris)| crate::drop::Untie::new(&posed, points, &tris, &first))
+        };
+        if let Some(u) = &untie { said.push(format!("a string bikini top can be untied: {} points, {} near meshes", u.points.len(), u.near.len())) }
         Ok(Scene {
-            names, close, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, cords, opens, cups, edges, pieces, fine, arms, sides, firm, hard, own, sways, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
+            names, close, moved: vec![V3::ZERO; made.len()], sheets, skin: skin_made.clone(), rig: Arc::new(Rig { wall, wall_made, follow: tucked, bones, skin_made, skin_hang, skins, made, hang, ring, from, chest, chest_at, tent, cords, opens, cups, edges, pieces, untie, fine, arms, sides, firm, hard, own, sways, faces: shade::Faces::new(&all_made, &all_tris) }), body, sim, targets,
             pose: None, covered, worn, still: 0.0, said, let_go: 0,
         })
     }

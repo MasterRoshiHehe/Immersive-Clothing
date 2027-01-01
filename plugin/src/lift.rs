@@ -13,7 +13,11 @@ const AROUND: usize = 48;
 const STEPS: usize = 24;
 /// Its top, that it hangs from, is this much, and the hem and the waistband are looked for in as much, m.
 const BELT: f32 = 0.05;
-const LONGEST: f32 = 0.50;
+const LONGEST: f32 = 1.20;
+/// How much wider than it was made the hem may get as it goes up.
+const RING: f32 = 2.3;
+/// The same for one 60 cm and longer.
+const LONG_RING: f32 = 1.35;
 const RIM: f32 = 0.03;
 /// Turned so far all the way up, over so much of its length.
 const UP: f32 = 2.9;
@@ -157,6 +161,14 @@ fn even(x: &[f32], times: usize) -> Vec<f32> {
     (0..times).fold(x.to_vec(), |x, _| (0..n).map(|k| (x[(k + n - 1) % n] + 2.0 * x[k] + x[(k + 1) % n]) / 4.0).collect())
 }
 
+/// The middle of the waistband of a garment that need not go up, and how high that is. `at`: as `Lift::new` takes it.
+pub fn belt(made: &[V3], mine: Range<usize>, at: Option<f32>) -> Option<([f32; 2], f32)> {
+    let high = made[mine.clone()].iter().fold(f32::MIN, |a, p| a.max(p.z));
+    let from = at.unwrap_or(high - BELT);
+    let (sum, n) = mine.filter(|v| made[*v].z > from && made[*v].z <= from + BELT).fold((V3::ZERO, 0), |a, v| (a.0 + made[v], a.1 + 1));
+    (n > 0).then(|| { let m = sum * (1.0 / n as f32); ([m.x, m.y], from) })
+}
+
 impl Lift {
     /// `made`: all clothes as made, `mine`: of this skirt, `over`: of those worn over it.
     pub fn new(made: &[V3], mine: Range<usize>, over: Range<usize>, at: Option<f32>) -> Option<Lift> {
@@ -180,8 +192,10 @@ impl Lift {
             if (p.z - from).abs() < RIM { far(&mut top[k], r) }
             if p.z < -ends[k] + RIM { far(&mut hem[k], r) }
         }
-        let (top, hem, ends) = (even(&fill(&mut top)?, 3), even(&fill(&mut hem)?, 3), even(&ends, 2));
-        // A long one is too heavy, and there is no room for all of it above her.
+        // A long one's slit or vent must not send its two sides different ways: the longer, the more alike all around.
+        let alike = ((high - low - 0.35).max(0.0) * 70.0) as usize;
+        let (top, hem, ends) = (even(&fill(&mut top)?, 3 + alike), even(&fill(&mut hem)?, 3 + alike), even(&ends, 2 + alike));
+        // Longer than any skirt of hers: a whole gown is left alone.
         if from - low < 2.0 * SHORT || from - low > LONGEST { return None }
         // Under a longer top it can only bend below that one's hem.
         let mut held = vec![from; AROUND];
@@ -232,14 +246,17 @@ impl Lift {
             // Not all around alike, and never still: it is thin cloth in the wind.
             let a = k as f32 / AROUND as f32 * std::f32::consts::TAU;
             let wave = 0.07 * (3.0 * a + 1.0).sin() + 0.05 * (5.0 * a - 2.0 * up.t).sin() + 0.05 * (7.0 * a + 38.0 * up.t).sin();
-            let u = (up.u * (1.0 + wave)).clamp(0.0, 1.0) * soft(l.long / SHORT - 1.0);
+            let u = (up.u * (1.0 + wave * (0.3 / l.long.max(0.3)).powi(2))).clamp(0.0, 1.0) * soft(l.long / SHORT - 1.0);
             let (most, from, bend) = (UP * u.powf(0.8), 0.6 * l.long * (1.0 - u), BEND.min(0.7 * l.long.max(0.01)));
             let mut p = [l.out, l.high, 0.0];
             let step = l.long / STEPS as f32;
+            // A long or tight one has not the cloth to open into a wide ring: past this it goes up in folds instead.
+            let ring = RING - (RING - LONG_RING) * ((l.long - 0.35) / 0.25).clamp(0.0, 1.0);
+            let wide = ring * l.out.max(l.out + l.long * l.opens.sin());
             let mut out = [[0.0; 3]; STEPS + 1];
             for (i, o) in out.iter_mut().enumerate() {
                 let turn = most * soft((i as f32 * step - from) / bend);
-                if i > 0 { let (s, c) = (l.opens + (turn + p[2]) / 2.0).sin_cos(); p[0] += s * step; p[1] -= c * step }
+                if i > 0 { let (s, c) = (l.opens + (turn + p[2]) / 2.0).sin_cos(); p[0] = (p[0] + s * step).min(wide.max(p[0])); p[1] -= c * step }
                 p[2] = turn;
                 *o = p;
             }
@@ -289,7 +306,7 @@ impl Bent<'_> {
             // What her legs and the swing do to it goes as it leaves them.
             let left = (a.point(*p + *o) - self.hips.point(*p)) * (1.0 - soft(turn / LEGS));
             let by = self.hips.point(to) + left - a.point(*p);
-            if let Some(d) = a.undo_way(by).filter(|d| d.is_finite() && d.norm() < 1.0) { *o = d }
+            if let Some(d) = a.undo_way(by).filter(|d| d.is_finite() && d.norm() < 2.5) { *o = d }
         });
     }
 }

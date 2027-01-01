@@ -22,6 +22,10 @@ const STILL: Duration = Duration::from_millis(30);
 const TRIES: u32 = 9;
 /// So long an outfit is waited for that vi_body is about to change, see `Worn::soon`.
 const PATIENT: Duration = Duration::from_millis(500);
+/// So long after an outfit was put on vi_body has settled how it presses her skin under it.
+const SETTLED: Duration = Duration::from_millis(1_500);
+/// So long a string top has been the solver's when its fit is taken to be good, and kept.
+const KEEP: Duration = Duration::from_secs(3);
 /// After a pause.
 const REST: Duration = Duration::from_millis(1_500);
 /// After a change of person, a load or a pause: hands off for this long.
@@ -164,6 +168,11 @@ struct Outfit {
     seam: Option<(Lids, Option<Regions>)>,
     /// Since when it is worn, until it was shown for the first time.
     put_on: Option<Instant>,
+    /// Skin meshes it was made for before vi_body pressed them.
+    bare: Vec<usize>,
+    /// The meshes of a string top, and whether their fit was kept.
+    tops: Vec<usize>,
+    kept: bool,
 }
 
 #[derive(Default)]
@@ -197,6 +206,7 @@ pub fn run() -> ! {
     let mut settings = file.read(&folder).unwrap_or_default();
     crate::size::on(settings.enabled);
     crate::sway::on(settings.swing);
+    crate::wall::on(settings.live_wall);
     let mut physics = crate::physics::File::default();
     if let Some(said) = physics.read(&folder) { log.say(&said) }
     log.say(&format!("{settings:?}"));
@@ -208,6 +218,9 @@ pub fn run() -> ! {
     };
     let mut renderer: Option<Renderer> = None;
     let mut outfit: Option<Outfit> = None;
+    let mut recalled = false;
+    // Whether the outfit before had a string top, so this change did not put one on.
+    let mut had_top = false;
     let now = Instant::now();
     let (mut last, mut quiet, mut next_look, mut next_check, mut next_pose, mut report) = (now, now + QUIET, now, now, now, now + REPORT);
     let (mut seen, mut since): (Option<(usize, Vec<Piece>)>, Instant) = (None, now);
@@ -216,6 +229,12 @@ pub fn run() -> ! {
     // Meshes that were left with our points in them. If they are still there later, they get their own back first.
     let mut gone: Vec<Lids> = Vec::new();
     let mut left: Vec<Mesh> = Vec::new();
+    // The skirt as last read, and it while it is hidden: kept across outfits, or it would show while one is built.
+    let (mut skirt, mut hidden): ([Vec<(crate::garment::Geometry, crate::lid::Words)>; 2], Option<(usize, Lids)>) = (Default::default(), None);
+    // The knot of her string bikini top, and it while the top is off her.
+    let (mut knot, mut untied): (Vec<(crate::garment::Geometry, crate::lid::Words)>, Option<Lids>) = (Vec::new(), None);
+    // The shoes not drawn: which sides, what she wore when they were found, and them.
+    let mut shoes: Option<(u8, Vec<Piece>, Lids)> = None;
     let mut again = 0;
     let mut worn_since = now;
     let mut figure: Option<host::Figure> = None;
@@ -227,6 +246,7 @@ pub fn run() -> ! {
     let mut player = None;
     let mut cost = Cost::default();
     let mut press = Arc::default();
+    let mut tape = crate::tape::Tape::default();
     let (mut phone, mut next_phone, mut asked) = (false, now, false);
     let mut rides = false;
     let mut axes = (0usize, Axes::default());
@@ -237,6 +257,25 @@ pub fn run() -> ! {
         // the bones.
         host::wait(if phone { PHONE.as_millis() as u32 } else { 0 });
         let now = Instant::now();
+        // All of it while a mod has it lie somewhere, else its fan while it is off her hips.
+        let want = if crate::hide::WANT.load(std::sync::atomic::Ordering::Relaxed) { Some(0) } else { crate::slide::off().then_some(1) }.filter(|i| !skirt[*i].is_empty());
+        if hidden.as_ref().map(|h| h.0) != want {
+            // The one first: both leave faces out of the same lists.
+            if hidden.take().is_some_and(|h| h.0 == 0) { log.say("the skirt is drawn again") }
+            if let (Some(i), Some(r)) = (want, renderer) {
+                hidden = Some((i, Lids::new(skirt[i].clone(), r)));
+                if i == 0 { log.say("the skirt is hidden") }
+            }
+        }
+        let off = crate::drop::WANT.load(std::sync::atomic::Ordering::Relaxed) && !knot.is_empty();
+        if untied.is_some() != off {
+            untied = None;
+            if let (true, Some(r)) = (off, renderer) {
+                untied = Some(Lids::new(knot.clone(), r));
+                log.say("the bikini top is untied");
+            }
+        }
+        crate::hide::GONE.store(hidden.as_ref().is_some_and(|h| h.0 == 0), std::sync::atomic::Ordering::Relaxed);
         if now >= next_phone {
             next_phone = now + PHONE;
             let state = host::phone();
@@ -299,8 +338,30 @@ pub fn run() -> ! {
         }
         let Some(person) = person.filter(|_| now >= quiet) else { continue };
 
+        let mask = crate::shoe::WANT.load(std::sync::atomic::Ordering::Relaxed);
+        if mask == 0 {
+            if shoes.take().is_some() { log.say("both shoes are drawn again") }
+        } else {
+            let worn = pieces(person);
+            if shoes.as_ref().is_none_or(|s| s.0 != mask || s.1 != worn) {
+                // Undressing hides her right one first.
+                if shoes.is_none() && mask == crate::shoe::RIGHT { crate::shoe::forget() }
+                // The old ones first: both leave faces out of the same lists.
+                shoes = None;
+                let found = crate::shoe::of(&worn, mask);
+                if let (Some(r), false) = (renderer, found.is_empty()) {
+                    log.say(&format!("shoe off: {}, sole {:.3}", ["left", "right", "both"][usize::from(mask - 1)], crate::shoe::sole().unwrap_or(0.0)));
+                    shoes = Some((mask, worn, Lids::new(found, r)));
+                }
+            }
+        }
+        crate::shoe::GONE.store(shoes.as_ref().map_or(0, |s| s.0), std::sync::atomic::Ordering::Relaxed);
+
         if look {
             next_look = now + LOOK;
+            // Where the runner did not watch the list yet it was not taken on.
+            hidden.iter().for_each(|h| { h.1.show(); });
+            shoes.iter().for_each(|s| { s.2.show(); });
             let check = now >= next_check;
             if check { next_check = now + CHECK }
             if let Some(new) = file.read(&folder) {
@@ -308,6 +369,7 @@ pub fn run() -> ! {
                 settings = new;
                 crate::size::on(settings.enabled);
                 crate::sway::on(settings.swing);
+                crate::wall::on(settings.live_wall);
                 WIDE.store(settings.wide, Relaxed);
                 refused.clear();
                 again = 0;
@@ -335,7 +397,11 @@ pub fn run() -> ! {
                 log.say("the game leaves out other regions of her lower skin now, her upper one is whole again");
             }
             let stands = outfit.as_mut().is_some_and(|o| on && !anew && o.worn == worn && if check || o.failed { o.still(&log) } else { true });
-            if !stands && let Some(mut o) = outfit.take() {
+            // A top made before vi_body got to the new outfit is made again, once it has: opening RaceMenu did that by hand.
+            let early = stands && check && now.saturating_duration_since(worn_since) >= SETTLED
+                && outfit.as_ref().is_some_and(|o| o.running && !o.bare.is_empty() && crate::engine::late(&o.bare, &crate::press::now(&press)));
+            if early { log.say("made before her skin was pressed, starting over") }
+            if (!stands || early) && let Some(mut o) = outfit.take() {
                 if o.running {
                     o.tell(&log, &mut cost);
                 }
@@ -349,24 +415,49 @@ pub fn run() -> ! {
                 }
             }
             let look = Some((person, worn)).filter(|w| !w.1.is_empty());
+            if let Some(r) = renderer {
+                let send = |points, len| r.show(host::base(), points, len);
+                if look != seen || !on { crate::recall::undo(send); recalled = false }
+                // Before vi_body has pressed her skin the solver would make the top wrong: till then it wears what was kept.
+                if on && let Some((_, worn)) = &look && (look != seen || outfit.is_none() && !recalled && now.saturating_duration_since(since) < SETTLED) {
+                    let n = crate::recall::show(worn, send);
+                    if n > 0 && !recalled { log.say(&format!("the fit kept from before is put back on {n} meshes")) }
+                    recalled = n > 0;
+                }
+            }
             if look != seen {
                 (seen, since, worn_since) = (look, now, now);
                 if tries.as_ref().is_some_and(|t| seen.as_ref().is_none_or(|s| s.1 != t.0)) { tries = None }
             } else if let Some((_, worn)) = &seen
-                && outfit.is_none() && on && now.saturating_duration_since(since) > wait(again) && !refused.contains(worn)
+                && outfit.is_none() && on && now.saturating_duration_since(since) > (if recalled && !had_top { SETTLED } else { wait(again) }) && !refused.contains(worn)
                 && let Some(at) = host::skeleton(person)
                 && let Some(s) = crate::bones::Skeleton::read(at)
             {
                 let engine = Engine::start(person, worn.clone(), s, pool.clone(), now - worn_since < PATIENT);
-                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), names: Vec::new(), made: HashMap::new(), from: Vec::new(), lost: false, lids: None, seam: None, put_on: Some(worn_since) });
+                outfit = Some(Outfit { person, worn: worn.clone(), engine, skeleton: at, meshes: Vec::new(), waiting: Vec::new(), order: VecDeque::new(), later: VecDeque::new(), served: 0, running: false, failed: false, turn: 0, since: now, shown: 0, whole: VecDeque::new(), named: Vec::new(), names: Vec::new(), made: HashMap::new(), from: Vec::new(), lost: false, lids: None, seam: None, put_on: Some(worn_since), bare: Vec::new(), tops: Vec::new(), kept: false });
             }
         }
 
         let (Some(o), Some(renderer)) = (&mut outfit, renderer) else { continue };
         if let Some(ready) = o.engine.ready() {
-            let said = ready.and_then(|mut r| { let (said, lids, seam) = (r.said.join("\n  "), std::mem::take(&mut r.lids), (std::mem::take(&mut r.seam), r.gone)); o.bind(r).map(|()| (said, lids, seam)) });
+            let said = ready.and_then(|mut r| { let (said, lids, seam, whole) = (r.said.join("\n  "), std::mem::take(&mut r.lids), (std::mem::take(&mut r.seam), r.gone), (std::mem::take(&mut r.skirt), std::mem::take(&mut r.knot))); o.bind(r).map(|()| (said, lids, seam, whole)) });
             match said {
-                Ok((mut said, lids, (seam, gone_then))) => {
+                Ok((mut said, lids, (seam, gone_then), (whole, (cut, top)))) => {
+                    // What the solver did not take gets the game's own points again.
+                    crate::recall::undo(|points, len| renderer.show(host::base(), points, len));
+                    // Built anew for another outfit, the same skirt stays as it is. Without it there is nothing to hide.
+                    let same = whole.iter().zip(&skirt).all(|(w, s)| w.len() == s.len() && w.iter().zip(s).all(|(a, b)| a.0.meshlets == b.0.meshlets && a.1 == b.1));
+                    if !same {
+                        hidden = None;
+                        skirt = whole;
+                    }
+                    crate::hide::HAS.store(!skirt[0].is_empty(), std::sync::atomic::Ordering::Relaxed);
+                    let same = cut.len() == knot.len() && cut.iter().zip(&knot).all(|(a, b)| a.0.meshlets == b.0.meshlets && a.1 == b.1);
+                    if !same {
+                        untied = None;
+                        knot = cut;
+                    }
+                    crate::drop::HAS.store(top, std::sync::atomic::Ordering::Relaxed);
                     (o.lids, o.seam) = (None, None);
                     // Clothes that came on since may have the game leave out more.
                     if !seam.is_empty() {
@@ -383,11 +474,18 @@ pub fn run() -> ! {
                     outfit = None;
                     continue;
                 }
-                Err(why) => { log.say(&format!("this outfit is left as it is\n  {why}")); o.failed = true; if !o.running { refused.push(o.worn.clone()) } }
+                Err(why) => { crate::recall::undo(|points, len| renderer.show(host::base(), points, len)); log.say(&format!("this outfit is left as it is\n  {why}")); o.failed = true; if !o.running { refused.push(o.worn.clone()) } }
             }
         }
         if !o.running || o.failed {
             continue;
+        }
+        // Once, when it has hung there a while with vi_body's press under it.
+        if !o.kept && o.bare.is_empty() && untied.is_none() && now.saturating_duration_since(o.since) >= KEEP {
+            o.kept = true;
+            let all: Vec<&Mesh> = o.meshes.iter().filter(|m| m.ours && o.tops.contains(&m.part.at.points) && m.same()).collect();
+            all.iter().for_each(|m| crate::recall::keep(m.part.as_was(), m.now.clone()));
+            if !all.is_empty() { log.say(&format!("her top's fit is kept, {} meshes", all.len())) }
         }
         if now >= next_pose {
             next_pose = now + BEAT;
@@ -409,7 +507,9 @@ pub fn run() -> ! {
                     }
                 }
                 let place = place.zip(axes.1.by).map(|(p, by)| Place { turn: p.turn + by, ..p });
-                o.engine.pose(all, press.clone(), if rides { None } else { host::height(o.person) }, place);
+                let high = if rides { None } else { host::height(o.person) };
+                tape.add(now, o.skeleton, &all, &press, high, place);
+                o.engine.pose(all, press.clone(), high, place);
             }
         }
         for (i, q) in o.engine.answer().into_iter().flatten() {
@@ -487,8 +587,8 @@ pub fn run() -> ! {
         }
         if down && !std::mem::replace(&mut key, down) && let Some(s) = crate::bones::Skeleton::read(o.skeleton) {
             let (worn, own, named) = (o.worn.clone(), o.meshes.iter().map(|m| m.part.clone()).collect::<Vec<_>>(), o.named.clone());
-            let (folder, tell) = (folder.clone(), tell_mark.clone());
-            std::thread::spawn(move || { crate::calm(); let _ = tell.send(crate::mark::keep(&worn, s, &own, &named, &folder)); });
+            let (folder, tell, press, moved) = (folder.clone(), tell_mark.clone(), press.clone(), tape.moments());
+            std::thread::spawn(move || { crate::calm(); let _ = tell.send(crate::mark::keep(&worn, s, &own, &named, &press, &moved, &folder)); });
         }
         key = down;
         if now >= report {
@@ -502,11 +602,14 @@ pub fn run() -> ! {
 impl Outfit {
     /// Finds the bones the solver asked for. Script only.
     fn bind(&mut self, r: Ready) -> Result<(), String> {
-        (self.names, self.made) = (r.names, r.made);
+        (self.names, self.made, self.bare, self.tops) = (r.names, r.made, r.bare, r.tops);
         let from = self.find_bones()?;
         self.take_bones(from);
         self.since = Instant::now();
-        self.meshes = r.parts.into_iter().map(|(p, flat)| Mesh { now: p.as_was(), part: p, ours: false, flat, took: false, lit: Vec::new() }).collect();
+        self.meshes = r.parts.into_iter().map(|(p, flat)| {
+            let fitted = crate::recall::take(p.at.points);
+            Mesh { ours: fitted.is_some(), now: fitted.unwrap_or_else(|| p.as_was()), part: p, flat, took: false, lit: Vec::new() }
+        }).collect();
         self.waiting = vec![None; self.meshes.len()];
         Ok(())
     }

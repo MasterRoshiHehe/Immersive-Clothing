@@ -68,6 +68,16 @@ const ROUND: f32 = 0.13;
 const SLACK: f32 = 0.006;
 /// This far to the sides of her middle the top edge is made level.
 const LEVEL: f32 = 0.15;
+/// As made: how high the belly is where a stretched one-piece comes back to her.
+const BELLY_AT: f32 = 0.04;
+/// As made: from how low to how high a stretched one-piece is pulled tight.
+const STRETCHED: [f32; 2] = [0.05, 0.21];
+const WAIST_AT: f32 = 0.12;
+/// As made: from how high up a stretched one-piece is slimmer at the sides: her waist below stays as it was.
+const SLIM_FROM: f32 = 0.09;
+/// So far round her, as an arc on a circle of `ROUND`, a stretched one-piece spans in front; from there to the sides less and less.
+const TAUT_ROUND: [f32; 2] = [0.03, 0.09];
+const ROUNDS_STRETCH: usize = 300;
 /// So far to the sides of her middle a hanging garment is followed.
 const DRAPED_WIDE: f32 = 0.30;
 /// Down to here below her waist a garment is followed.
@@ -88,7 +98,17 @@ pub struct Rule {
     pub loose: f32,
     /// It hangs from her breasts all the way, wherever it ends.
     pub drapes: bool,
+    /// Between her breasts it is pulled as tight as the string of a bikini top is ([`crate::cord`]): each row of it goes
+    /// straight from where it lies furthest forward on one breast to the same on the other.
+    pub taut: bool,
 }
+
+/// The garments that are pulled taut, by their points and faces: the game's Basic Swimsuit (user 2026-12-31, to try).
+pub const TAUT: [[usize; 2]; 1] = [[2272, 2352]];
+/// The rows that are, as made: from and to, and over what height that comes and goes.
+const ROWS_TAUT: ([f32; 2], f32) = ([0.16, 0.34], 0.03);
+/// So far in from each of the two places the breast goes over into the straight middle, so that no line shows between them.
+const FEATHER: f32 = 0.035;
 
 /// The part of one garment that lies over the front of the trunk.
 struct Front {
@@ -342,6 +362,11 @@ impl Tent {
         Tent { chest, fronts, laid, hung }
     }
 
+    /// Whether a point is of a garment that is stretched: it goes far on purpose and is not to be taken for torn.
+    pub fn is_stretched(&self, v: usize, on: &[Rule]) -> bool {
+        self.fronts.iter().any(|f| on.get(f.piece).is_some_and(|r| r.straight && r.taut) && f.all.contains(&(v as u32)))
+    }
+
     /// Whether a point lies in a sheet that is laid out anew. `on`: which garments are to.
     pub fn is_laid(&self, v: usize, on: &[Rule]) -> bool {
         let by = |all: &[u16], does: fn(&Rule) -> bool| all.get(v).is_some_and(|p| *p > 0 && on.get(*p as usize - 1).is_some_and(does));
@@ -351,6 +376,23 @@ impl Tent {
     /// The points this is about.
     pub fn points(&self) -> impl Iterator<Item = u32> + '_ {
         self.fronts.iter().flat_map(|f| f.points.iter().chain(&f.all).copied())
+    }
+
+    /// Pulls the taut garments straight between the breasts. Like a string ([`crate::cord`]) this is the last thing done to
+    /// them: what evens out and lines them would take them off the line again. `x`: the points in the pose.
+    pub fn pull(&self, chest: &Aff, on: &[Rule], x: &mut [V3]) {
+        let Some(back) = chest.inverse() else { return };
+        for f in self.fronts.iter().filter(|f| on.get(f.piece).is_some_and(|r| r.straight && r.taut)) {
+            let p: Vec<V3> = f.points.iter().map(|v| seen(back.point(x[*v as usize]))).collect();
+            let mut to = p.clone();
+            f.taut(&mut to);
+            f.fill(&mut to);
+            for ((v, p), to) in f.points.iter().zip(&p).zip(&to).filter(|v| v.0.1 != v.1 && v.1.is_finite()) {
+                let d = *to - *p;
+                let d = d * (FARTHEST / d.norm().max(FARTHEST));
+                x[*v as usize] = x[*v as usize] + chest.way(V3 { x: d.x, y: -d.z, z: d.y });
+            }
+        }
     }
 
     /// The way each point is to go, into `out`. `m`: from the shape as made to the pose, by bone. `at`: where a point is.
@@ -373,14 +415,15 @@ impl Tent {
                     out[*v as usize] = m[self.chest].way(V3 { x: d.x, y: -d.z, z: d.y });
                 }
             }
-            if !on[f.piece].drapes { continue }
+            if !on[f.piece].drapes && !rule.taut { continue }
             // From where the sheet between the breasts leaves them, down to the hem.
             let was: Vec<V3> = f.all.iter().map(|v| seen(back.point(at(*v as usize)))).collect();
             let mut hangs = was.clone();
             let laid: std::collections::HashMap<u32, V3> = f.points.iter().copied().zip(to.iter().copied()).collect();
             f.all.iter().zip(&mut hangs).for_each(|(v, p)| if let Some(to) = laid.get(v) { *p = *to });
             let laid_out = hangs.clone();
-            drape(&f.all_made, &f.all_tris, &mut hangs);
+            drape(&f.all_made, &f.all_tris, &mut hangs, rule.taut);
+            if rule.taut { stretch(&f.all_made, &f.all_tris, &was, &mut hangs) }
             for (((v, was), to), from) in f.all.iter().zip(&was).zip(&hangs).zip(&laid_out) {
                 let d = *to - *was;
                 if (*to != *from) && d.is_finite() {
@@ -412,6 +455,114 @@ impl Front {
         }).collect();
         self.sheet.iter().zip(&ways).for_each(|(v, d)| out[*v as usize] = p[*v as usize] + *d);
         self.with.iter().for_each(|(v, k)| out[*v as usize] = p[*v as usize] + ways[*k as usize]);
+    }
+
+    /// Pulls each row straight from one breast to the other, backwards as much as forwards.
+    /// Fills a dent left between her breasts by the stretching: these points only come forward.
+    fn fill(&self, out: &mut [V3]) {
+        let mut at = std::collections::HashMap::new();
+        let one: Vec<usize> = self.made.iter().enumerate().map(|(i, p)| *at.entry([p.x, p.y, p.z].map(|v| (v * 1000.0).round() as i32)).or_insert(i)).collect();
+        let mut next = vec![Vec::new(); out.len()];
+        for t in &self.tris {
+            let t = t.map(|v| one[v as usize]);
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if a != b && !next[a].contains(&b) { next[a].push(b); next[b].push(a) }
+            }
+        }
+        let dent: Vec<usize> = (0..out.len()).filter(|&i| one[i] == i && next[i].len() > 3 && self.made[i].x.abs() < 0.055 && (0.17..0.26).contains(&self.made[i].y)).collect();
+        let mut q = out.to_vec();
+        for _ in 0..80 {
+            let had = q.clone();
+            for &i in &dent {
+                let mean = next[i].iter().fold(V3::ZERO, |a, &n| a + had[n]) * (1.0 / next[i].len() as f32);
+                if mean.z > had[i].z { q[i] = had[i] + (mean - had[i]) * 0.7 }
+            }
+        }
+        for i in 0..out.len() {
+            if q[one[i]].is_finite() { out[i] = out[i] + (q[one[i]] - out[one[i]]) }
+        }
+    }
+
+    fn taut(&self, out: &mut [V3]) {
+        let ([low, high], fade) = ROWS_TAUT;
+        let rows = ((high - low) / CELL) as usize + 1;
+        // By row and side, the place (to her left, forward) where the front reaches furthest.
+        let ends: Vec<Option<[(f32, f32); 2]>> = (0..rows).map(|j| {
+            let y = low + j as f32 * CELL;
+            let end = |side: f32| self.made.iter().zip(&self.behind).zip(&*out)
+                .filter(|((m, b), _)| b.is_some() && (m.y - y).abs() <= CELL && (SIDE[0]..SIDE[1]).contains(&(m.x * side)))
+                .map(|((_, b), p)| (p.x, p.z + b.unwrap_or(0.0)))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            Some([end(-1.0)?, end(1.0)?])
+        }).collect();
+        // Over the rows next to each as well, so that no step is left between them.
+        let even: Vec<Option<[(f32, f32); 2]>> = (0..rows).map(|j| {
+            let near: Vec<[(f32, f32); 2]> = ends[j.saturating_sub(2)..(j + 3).min(rows)].iter().flatten().copied().collect();
+            let mean = |s: usize| { let n = near.len().max(1) as f32; let (x, z) = near.iter().fold((0.0, 0.0), |a, e| (a.0 + e[s].0, a.1 + e[s].1)); (x / n, z / n) };
+            ends[j].map(|_| [mean(0), mean(1)])
+        }).collect();
+        // What each row lacks to the line is found on a grid over the garment as made, evened out, and all of its front goes
+        // by that, linings and seams with it: points moved each on its own left a step along a seam (user 2026-12-31).
+        const WIDE: usize = 41;
+        let x_at = |i: usize| (i as f32 - (WIDE / 2) as f32) * CELL;
+        let cell = |m: &V3| (((m.x / CELL).round() as isize + (WIDE / 2) as isize), ((m.y - low) / CELL).round() as isize);
+        // By cell, the place of the point furthest forward.
+        let mut front: Vec<Option<(f32, f32)>> = vec![None; WIDE * rows];
+        for ((made, behind), p) in self.made.iter().zip(&self.behind).zip(&*out) {
+            let Some(behind) = behind else { continue };
+            let (i, j) = cell(made);
+            if i < 0 || i >= WIDE as isize || j < 0 || j >= rows as isize { continue }
+            let at = &mut front[j as usize * WIDE + i as usize];
+            if at.is_none_or(|a| a.1 < p.z + behind) { *at = Some((p.x, p.z + behind)) }
+        }
+        // A cell with only a turned-in edge in it says nothing about where the front is: the furthest forward beside it counts.
+        let near: Vec<Option<(f32, f32)>> = (0..WIDE * rows).map(|k| {
+            let at = front[k]?;
+            let (i, j) = (k % WIDE, k / WIDE);
+            let mut z = at.1;
+            for b in j.saturating_sub(1)..(j + 2).min(rows) {
+                for a in i.saturating_sub(1)..(i + 2).min(WIDE) {
+                    if let Some(other) = front[b * WIDE + a] { z = z.max(other.1) }
+                }
+            }
+            Some((at.0, z))
+        }).collect();
+        let mut lacks = vec![0.0f32; WIDE * rows];
+        for j in 0..rows {
+            let Some([(x0, z0), (x1, z1)]) = even[j] else { continue };
+            if (x1 - x0).abs() < 0.02 { continue }
+            let y = low + j as f32 * CELL;
+            let by = smooth(((y - low).min(high - y)) / fade);
+            let row = &near[j * WIDE..(j + 1) * WIDE];
+            let mut depth: Vec<f32> = row.iter().map(|c| c.map_or(f32::NAN, |c| c.1)).collect();
+            let mut across: Vec<f32> = row.iter().map(|c| c.map_or(f32::NAN, |c| c.0)).collect();
+            fill(&mut depth);
+            fill(&mut across);
+            for i in 0..WIDE {
+                let x = across[i];
+                let inside = (x - x0.min(x1)).min(x0.max(x1) - x);
+                if !inside.is_finite() || x_at(i).abs() >= SIDE[1] { continue }
+                let line = z0 + (z1 - z0) * (x - x0) / (x1 - x0);
+                lacks[j * WIDE + i] = (line - depth[i]) * by * smooth(inside / FEATHER);
+            }
+        }
+        for _ in 0..2 {
+            for row in lacks.chunks_exact_mut(WIDE) {
+                let v = spread(row);
+                row.copy_from_slice(&v);
+            }
+            for i in 0..WIDE {
+                let column: Vec<f32> = (0..rows).map(|j| lacks[j * WIDE + i]).collect();
+                for (j, v) in spread(&column).into_iter().enumerate() { lacks[j * WIDE + i] = v }
+            }
+        }
+        for (made, p) in self.made.iter().zip(out) {
+            let (a, b) = ((made.x / CELL + (WIDE / 2) as f32), (made.y - low) / CELL);
+            if made.z <= 0.02 || a < 0.0 || a >= (WIDE - 1) as f32 || b < 0.0 || b >= (rows - 1) as f32 { continue }
+            let (i, j, s, t) = (a as usize, b as usize, a.fract(), b.fract());
+            let on = |j: usize| lacks[j * WIDE + i] * (1.0 - s) + lacks[j * WIDE + i + 1] * s;
+            p.z += on(j) * (1.0 - t) + on(j + 1) * t;
+        }
     }
 }
 
@@ -448,7 +599,104 @@ fn hang(loose: f32, tris: &[[u32; 3]], p: &mut [V3]) {
 /// much as their front: at each angle it is taut from where they reach furthest out over whatever else stands out below
 /// (belly, hips) down to the hem, and no further in than `BACK_DRAPED` allows. Heights are spread evenly between there and
 /// the hem, which takes out the folds her breasts put in under them. Above, the top edge is made level.
-fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
+/// `taut`: a stretched one-piece: straight from her breasts to her belly and nothing below that, and its top edge stays.
+/// Below the widest part of her breasts a stretched one-piece is pulled tight like rubber, so no corner is left hanging:
+/// each point goes to the middle of its neighbours, but never nearer her middle line than the cloth lay before (`under`).
+fn stretch(made: &[V3], tris: &[[u32; 3]], under: &[V3], p: &mut [V3]) {
+    let around = |p: V3| V3 { x: p.x.atan2(p.z) * ROUND, y: p.y, z: p.x.hypot(p.z) };
+    let under_at = under;
+    let under: Vec<V3> = under.iter().map(|p| around(*p)).collect();
+    let mut floor = raster(&under, tris, LOW, H);
+    // The cloth before lay in her folds: what holds the stretched cloth out is drawn taut from her waist up, so it takes none of them along.
+    {
+        let from = 0.07f32;
+        for i in 0..W {
+            let mut hull: Vec<(usize, f32)> = Vec::new();
+            for c in (0..H).filter(|j| LOW + *j as f32 * CELL >= from).map(|j| (j, floor[j * W + i])).filter(|c| c.1.is_finite()) {
+                while let [.., a, b] = hull[..] {
+                    if (b.0 as f32 - a.0 as f32) * (c.1 - a.1) - (b.1 - a.1) * (c.0 as f32 - a.0 as f32) < 0.0 { break }
+                    hull.pop();
+                }
+                hull.push(c);
+            }
+            for s in hull.windows(2) {
+                for j in s[0].0..=s[1].0 { floor[j * W + i] = s[0].1 + (s[1].1 - s[0].1) * (j - s[0].0) as f32 / (s[1].0 - s[0].0) as f32 }
+            }
+        }
+        for row in floor.chunks_exact_mut(W) {
+            let had = row.to_vec();
+            for i in 2..W - 2 {
+                let near: Vec<f32> = had[i - 2..i + 3].iter().copied().filter(|v| v.is_finite()).collect();
+                if had[i].is_finite() { row[i] = near.iter().sum::<f32>() / near.len() as f32 }
+            }
+        }
+    }
+    // Points made at one place are one: seams would open otherwise.
+    let mut at = std::collections::HashMap::new();
+    let one: Vec<usize> = made.iter().enumerate().map(|(i, p)| *at.entry([p.x, p.y, p.z].map(|v| (v * 1000.0).round() as i32)).or_insert(i)).collect();
+    let mut edges = std::collections::HashMap::<(usize, usize), u32>::new();
+    for t in tris {
+        let t = t.map(|v| one[v as usize]);
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            if a != b { *edges.entry((a.min(b), a.max(b))).or_default() += 1 }
+        }
+    }
+    // An open edge, such as around a leg, stays where it is.
+    let mut next = vec![Vec::new(); p.len()];
+    let mut open = vec![false; p.len()];
+    for (&(a, b), &n) in &edges {
+        next[a].push(b);
+        next[b].push(a);
+        if n == 1 { open[a] = true; open[b] = true }
+    }
+    let free: Vec<usize> = (0..p.len()).filter(|&i| one[i] == i && !open[i] && next[i].len() > 2 && {
+        // To her belly in front, only to her waist at the sides: her waist stays as narrow as it is.
+        let side = ((around(p[i]).x.abs() - TAUT_ROUND[0]) / (TAUT_ROUND[1] - TAUT_ROUND[0])).clamp(0.0, 1.0);
+        (STRETCHED[0] + (WAIST_AT - STRETCHED[0]) * side..STRETCHED[1]).contains(&made[i].y)
+    }).collect();
+    let mut q = p.to_vec();
+    for _ in 0..ROUNDS_STRETCH {
+        for &i in &free {
+            let mean = next[i].iter().fold(V3::ZERO, |a, &n| a + q[n]) * (1.0 / next[i].len() as f32);
+            let mut to = around(q[i] + (mean - q[i]) * 1.5);
+            let least = next_to(&floor, to);
+            if least.is_finite() { to.z = to.z.max(least) }
+            let angle = to.x / ROUND;
+            q[i] = V3 { x: to.z * angle.sin(), y: to.y, z: to.z * angle.cos() };
+        }
+    }
+    // Last, the ridge where the pulled part meets what was not pulled is rounded off.
+    let ridge: Vec<usize> = (0..p.len()).filter(|&i| one[i] == i && !open[i] && next[i].len() > 2 && (0.10..0.26).contains(&made[i].y) && !(made[i].x.abs() < 0.05 && made[i].y > 0.16)).collect();
+    for _ in 0..30 {
+        let had = q.clone();
+        for &i in &ridge {
+            let mean = next[i].iter().fold(V3::ZERO, |a, &n| a + had[n]) * (1.0 / next[i].len() as f32);
+            q[i] = had[i] + (mean - had[i]) * 0.5;
+            let mut to = around(q[i]);
+            let least = next_to(&floor, to);
+            if least.is_finite() { to.z = to.z.max(least) }
+            let angle = to.x / ROUND;
+            q[i] = V3 { x: to.z * angle.sin(), y: to.y, z: to.z * angle.cos() };
+        }
+    }
+    // A little slimmer: sideways some of the way back to where the cloth lay, evened so that none of its folds come along.
+    let mut back: Vec<f32> = (0..p.len()).map(|i| {
+        let d = under_at[i].x * under_at[i].z.signum().max(0.0) - q[one[i]].x;
+        if under_at[i].x.abs() < q[one[i]].x.abs() && d.is_finite() && (0.03..0.24).contains(&made[i].y) { under_at[i].x - q[one[i]].x } else { 0.0 }
+    }).collect();
+    for _ in 0..20 {
+        let had = back.clone();
+        for i in (0..p.len()).filter(|&i| one[i] == i && !next[i].is_empty()) {
+            back[i] = (had[i] + next[i].iter().map(|&n| had[n]).sum::<f32>() / next[i].len() as f32) * 0.5;
+        }
+    }
+    // Her waist stays as it was: all of it only from just under her breasts.
+    for i in 0..p.len() { if one[i] == i { let t = ((made[i].y - SLIM_FROM) / 0.05).clamp(0.0, 1.0); q[i].x += back[i] * t * t * (3.0 - 2.0 * t) } }
+    for i in 0..p.len() {
+        if q[one[i]].is_finite() { p[i] = q[one[i]] }
+    }
+}
+fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3], taut: bool) {
     let rows = ((LOW - DRAPED_LOW) / CELL) as usize + H;
     let height = |j: usize| DRAPED_LOW + j as f32 * CELL;
     // Across as the arc on a circle of `ROUND`, up as it is, out as the distance from the middle line.
@@ -463,11 +711,17 @@ fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
         let near: Vec<f32> = top[i.saturating_sub(3)..(i + 4).min(W)].iter().flatten().map(|t| t.1.min(apex + APEX_BAND)).collect();
         if near.is_empty() { apex } else { near.iter().sum::<f32>() / near.len() as f32 }
     }).collect();
+    // A stretched one ends its straight way on her belly: from the crotch it would stand off her all the way up.
+    let foot = if taut {
+        let mut all: Vec<f32> = made.iter().zip(&*p).filter(|c| c.0.z > 0.0 && (c.0.y - BELLY_AT).abs() < 0.015).map(|c| c.1.y).collect();
+        all.sort_by(f32::total_cmp);
+        all.get(all.len() / 2).copied().unwrap_or(f32::NEG_INFINITY)
+    } else { f32::NEG_INFINITY };
     let mut lines = vec![f32::NEG_INFINITY; W * rows];
     for i in 0..W {
         // The upper hull of the profile, from the hem up.
         let mut hull: Vec<(f32, f32)> = Vec::new();
-        for c in (0..rows).filter(|j| height(*j) <= apexes[i] + CELL).map(|j| (height(j), z[j * W + i])).filter(|c| c.1.is_finite()) {
+        for c in (0..rows).filter(|j| height(*j) <= apexes[i] + CELL && height(*j) >= foot).map(|j| (height(j), z[j * W + i])).filter(|c| c.1.is_finite()) {
             while let [.., a, b] = hull[..] {
                 if (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) < 0.0 { break }
                 hull.pop();
@@ -479,7 +733,7 @@ fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
                 lines[j * W + i] = s[0].1 + (s[1].1 - s[0].1) * (height(j) - s[0].0) / (s[1].0 - s[0].0);
             }
         }
-        if let Some(top) = hull.last() {
+        if let Some(top) = hull.last().filter(|_| !taut) {
             (0..rows).filter(|j| (hull[0].0..=top.0).contains(&height(*j))).for_each(|j| lines[j * W + i] = lines[j * W + i].max(top.1 - (top.0 - height(j)) * BACK_DRAPED));
         }
     }
@@ -505,6 +759,8 @@ fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
         all.sort_by(f32::total_cmp);
         all.get(all.len() / 2).copied()
     };
+    // A stretched one is laid out evenly from her belly up, not from its hem.
+    let hem = if taut { BELLY_AT - 0.01 } else { hem };
     let (Some(low), Some(high)) = (now_at(hem + 0.01), now_at(apex)) else { return };
     let soft = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
     // The top edge in front: how high it is in each strip across, and the level it is brought to.
@@ -518,7 +774,7 @@ fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
     let level = level.get(level.len() / 2).copied();
     for (p, m) in p.iter_mut().zip(made) {
         if m.z <= 0.0 { continue }
-        if let Some(level) = level.filter(|_| m.y > apex) {
+        if let Some(level) = level.filter(|_| m.y > apex && !taut) {
             let at = edge[strip(m.x)];
             if at.is_finite() {
                 p.y += (level - at) * soft(at - 0.07, at, p.y) * (1.0 - soft(LEVEL - 0.03, LEVEL, m.x.abs()));
@@ -528,7 +784,9 @@ fn drape(made: &[V3], tris: &[[u32; 3]], p: &mut [V3]) {
         let x = ((q.x - LEFT) / CELL).clamp(0.0, W as f32 - 1.001);
         let (i, a) = (x as usize, x.fract());
         let apex_here = apexes[i] * (1.0 - a) + apexes[i + 1] * a;
-        let w = soft(apex_here + 2.0 * CELL, apex_here - CELL, m.y) * (1.0 - soft(ROUND * 1.25, ROUND * 1.5, q.x.abs()));
+        let w = soft(apex_here + 2.0 * CELL, apex_here - CELL, m.y) * (1.0 - if taut { soft(TAUT_ROUND[0], TAUT_ROUND[1], q.x.abs()) } else { soft(ROUND * 1.25, ROUND * 1.5, q.x.abs()) });
+        // Below the belly it goes back to where it lay.
+        let w = if taut { w * soft(BELLY_AT - 0.03, BELLY_AT + 0.02, m.y) } else { w };
         if w <= 0.0 { continue }
         let up = low + (m.y - hem - 0.01) * (high - low) / (apex - hem - 0.01);
         let y = (((up - DRAPED_LOW) / CELL).clamp(0.0, rows as f32 - 1.001)).max(0.0);
@@ -598,6 +856,17 @@ struct Line {
     front: Vec<f32>,
     /// By row, where the foremost cloth of both sides is.
     crest: [Vec<f32>; 2],
+}
+
+/// A row of values evened out.
+fn spread(all: &[f32]) -> Vec<f32> {
+    even(all, &[0.25])
+}
+
+/// From 0 to 1, level at both ends.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Fills in what is not known between and beyond the known values.
@@ -761,6 +1030,25 @@ mod tests {
     }
 
     #[test]
+    fn a_taut_front_goes_straight_from_one_hill_to_the_other_and_takes_back_what_stands_out() {
+        // As above, with a ridge in the middle that stands forward of the line.
+        let ridge = |x: f32, z: f32| hills(x, z) + if x.abs() < 0.015 { 0.22 } else { 0.0 };
+        let (made, tris) = sheet(false, ridge);
+        let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
+        let m = [Trs { q: [0.0, 0.0, 0.0, 1.0], t: V3::ZERO, s: v3(1.0, 1.0, 1.0) }.matrix()];
+        let mid = ((25 - 10) * 31 + 15) as usize;
+        let forward = |taut: bool| {
+            let on = [Rule { straight: true, taut, ..Default::default() }];
+            let mut by = vec![V3::ZERO; made.len()];
+            t.lift(&m, &on, |v| made[v], &mut by);
+            let mut x: Vec<V3> = made.iter().zip(&by).map(|(p, by)| *p + *by).collect();
+            t.pull(&m[0], &on, &mut x);
+            -x[mid].y
+        };
+        assert!(forward(false) > forward(true) + 0.02, "{} {}", forward(false), forward(true));
+    }
+
+    #[test]
     fn what_the_user_switched_off_is_left_alone() {
         assert!(lifted(false, false).1.iter().all(|b| *b == V3::ZERO));
     }
@@ -780,7 +1068,7 @@ mod tests {
         let (made, tris) = sheet(false, hills);
         let t = Tent::new(0, &made, &tris, &[(0..made.len(), 0)]);
         let m = [Trs { q: [0.0, 0.0, 0.0, 1.0], t: V3::ZERO, s: v3(1.0, 1.0, 1.0) }.matrix()];
-        let hung = |loose: f32| { let mut out = vec![V3::ZERO; made.len()]; t.lift(&m, &[Rule { straight: false, loose, drapes: false }], |v| made[v], &mut out); out };
+        let hung = |loose: f32| { let mut out = vec![V3::ZERO; made.len()]; t.lift(&m, &[Rule { straight: false, loose, ..Default::default() }], |v| made[v], &mut out); out };
         assert!(hung(0.0).iter().all(|d| *d == V3::ZERO));
         // Below the breast, 8 cm to the side and 13 cm up; the breast itself; and far to the side.
         let (by, at) = (hung(1.0), |x: i32, z: i32| ((z - 10) * 31 + x + 15) as usize);

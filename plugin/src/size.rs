@@ -7,7 +7,7 @@ use ogc::contact::Body;
 use ogc::math::{V3, v3};
 use rayon::prelude::*;
 
-use crate::fit::Fit;
+use crate::fit::{Cut, Fit, Tune};
 use crate::wear::{Shape, Worn};
 
 /// Cloth further off than this is not what lay there.
@@ -52,6 +52,30 @@ pub fn chosen(drawables: &[usize]) -> f32 {
     drawables.iter().map(|d| ask(*d as u64)).find(|s| s.is_finite() && (s - 1.0).abs() > SAME).map_or(1.0, |s| s.clamp(0.5, 1.3))
 }
 
+/// What the user set for a piece on how it gets smaller. The usual with a vi_body that has no such thing.
+pub fn tune(drawables: &[usize]) -> Tune {
+    let Some(ask) = ask_tune() else { return Tune::default() };
+    drawables.iter().map(|d| Tune::unpack(ask(*d as u64))).find(|t| *t != Tune::default()).unwrap_or_default()
+}
+
+#[cfg(all(windows, feature = "top-size"))]
+fn ask_tune() -> Option<extern "system" fn(u64) -> u64> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let m = unsafe { GetModuleHandleA(c"vi_body.asi".as_ptr().cast()) };
+    let at = if m.is_null() { None } else { unsafe { GetProcAddress(m, c"vi_body_top_fit2".as_ptr().cast()) } }?;
+    Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(u64) -> u64>(at) })
+}
+
+#[cfg(not(all(windows, feature = "top-size")))]
+fn ask_tune() -> Option<extern "system" fn(u64) -> u64> {
+    None
+}
+
+/// The same for everything worn, piece by piece.
+pub fn tunes(worn: &Worn) -> Vec<Tune> {
+    worn.skin.iter().chain(&worn.cloth).map(|s| if s.trunk { Tune::default() } else { tune(&s.drawables) }).collect()
+}
+
 /// What everything worn is set to, piece by piece.
 pub fn all(worn: &Worn) -> Vec<f32> {
     worn.skin.iter().chain(&worn.cloth).map(|s| if s.trunk { 1.0 } else { chosen(&s.drawables) }).collect()
@@ -59,15 +83,17 @@ pub fn all(worn: &Worn) -> Vec<f32> {
 
 /// The pieces of `worn` in these sizes.
 pub fn sized(worn: &Worn, sizes: &[f32]) -> Worn {
+    worn.skin.iter().chain(&worn.cloth).for_each(|s| crate::drop::seen(&s.drawables, &s.made, &s.tris));
     let mut out = worn.clone();
     let layers = crate::over::order(&worn.skin.iter().chain(&worn.cloth).collect::<Vec<_>>());
     let towels = worn.skin.iter().chain(&worn.cloth).any(|s| towel(s).is_some());
-    if sizes.iter().all(|s| *s == 1.0) && !layers.iter().any(|l| l.1) && !towels { return out }
+    let loosened = tunes(worn).iter().any(|t| t.loosens());
+    if sizes.iter().all(|s| *s == 1.0) && !layers.iter().any(|l| l.1) && !towels && !loosened { return out }
     let trunk = worn.skin.iter().find(|s| s.trunk).map(|s| (Body::new(s.made.len(), &s.tris, &s.made), s));
     let outer = |i: usize| layers.iter().any(|l| *l == (i, true));
     out.skin.iter_mut().chain(&mut out.cloth).zip(sizes).enumerate().filter(|(i, _)| !outer(*i)).for_each(|(_, (s, size))| {
         let as_ = shown(s, *size);
-        if as_ != 1.0 { resize(s, as_, trunk.as_ref()) }
+        if as_ != 1.0 || (!s.trunk && tune(&s.drawables).loosens()) { resize(s, as_, trunk.as_ref()) }
         if let Some(k) = towel(s) { shorten(s, k.short * ((1.0 - *size) / 0.5).clamp(0.0, 1.0)) }
     });
     // From the inside outwards, each over what is there by then.
@@ -122,13 +148,15 @@ fn put_over(way: &crate::over::Way, made: &mut Vec<V3>, hang: &Hangs) -> Option<
 }
 
 fn resize(s: &mut Shape, size: f32, her: Option<&(Body, &Shape)>) {
-    let fit = Fit::new(&s.made.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>(), &s.tris, size);
+    let cut = Cut { size, tune: tune(&s.drawables) };
+    let fit = Fit::new(&s.made.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>(), &s.tris, cut);
     if fit == Fit::default() {
         return;
     }
     s.own = moved(&fit, &mut s.made, &s.tris, &mut s.hang);
+    s.high = fit.lifts_front > 0.0;
     if let Some(n) = &mut s.near { n.own = moved(&fit, &mut n.made, &n.tris, &mut n.hang) }
-    if let Some(her) = her { with_her(s, size, her) }
+    if let Some(her) = her.filter(|_| size < 1.0) { with_her(s, size, her) }
 }
 
 fn with_her(s: &mut Shape, size: f32, her: &(Body, &Shape)) {

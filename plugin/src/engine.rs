@@ -60,10 +60,24 @@ pub struct Ready {
     pub parts: Vec<(Part, Option<Vec<u8>>)>,
     /// The lids of short tops, not to be drawn.
     pub lids: Vec<(crate::garment::Geometry, crate::lid::Words)>,
+    /// The whole skirt and the fan that closes it, for `hide`.
+    pub skirt: [Vec<(crate::garment::Geometry, crate::lid::Words)>; 2],
+    /// The knot of a string bikini top, for `drop`, and whether there is one.
+    pub knot: (Vec<(crate::garment::Geometry, crate::lid::Words)>, bool),
+    /// The meshes of a string top, for `recall`.
+    pub tops: Vec<usize>,
     /// What is left out of her upper skin, and the regions of the lower one the game left out then.
     pub seam: Vec<(crate::garment::Geometry, crate::lid::Words)>,
     pub gone: Option<crate::garment::Regions>,
     pub said: Vec<String>,
+    /// Her skin meshes, when this was made before vi_body had said how it presses any of them, see `late`.
+    pub bare: Vec<usize>,
+}
+
+/// Whether vi_body now says it presses one of the skin meshes an outfit was made without a press for. It takes about a
+/// second to get to a new outfit: a top made before that is made for skin that lies elsewhere a moment later.
+pub fn late(bare: &[usize], press: &Press) -> bool {
+    !press.by.is_empty() && bare.contains(&press.points)
 }
 
 /// New points for the meshes, by number, only for those that changed.
@@ -324,9 +338,9 @@ impl Engine {
 fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, patient: bool) {
     let clock = Instant::now();
     let (made, mut said) = set_up(worn, skeleton, patient);
-    let mut sizes = Vec::new();
+    let (mut sizes, mut tunes) = (Vec::new(), Vec::new());
     let made = made.and_then(|read| {
-        sizes = size::all(&read.worn);
+        (sizes, tunes) = (size::all(&read.worn), size::tunes(&read.worn));
         // A shape that cannot be made in this size is taken as it is.
         let (scene, set) = read.set(&sizes, None).or_else(|e| if sizes.iter().any(|s| *s != 1.0) { read.set(&vec![1.0; sizes.len()], None) } else { Err(e) })?;
         Ok((read, scene, set))
@@ -344,8 +358,10 @@ fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, pati
     let (seam, what) = crate::seam::all(&read.worn, gone);
     said.extend(what);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
+    let skins: Vec<usize> = read.worn.skin.iter().flat_map(|s| s.parts.iter().take(s.main).map(|p| p.at.points)).collect();
+    let bare = if read.press.by.is_empty() || !skins.contains(&read.press.points) { skins } else { Vec::new() };
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), seam, gone, said,
+        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), skirt: crate::hide::of(&read.worn), knot: (crate::drop::of(&read.worn), crate::drop::has(&read.worn)), tops: crate::drop::tops(&read.worn), seam, gone, said, bare,
     }));
     let (names, meshes): (Vec<u32>, Vec<usize>) = (scene.names.clone(), set.targets.iter().map(|t| t.part.at.points).collect());
     let mut set = Arc::new(set);
@@ -382,8 +398,11 @@ fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, pati
         if asked.elapsed() >= ASK {
             asked = Instant::now();
             let now = size::all(&read.worn);
-            if now.iter().zip(&sizes).any(|(a, b)| (a - b).abs() > size::SAME) {
-                sizes = now;
+            let set_to = size::tunes(&read.worn);
+            // What is set for a top counts only while it is small.
+            let tuned = set_to.iter().zip(&tunes).zip(&now).any(|((a, b), s)| a != b && (*s < 1.0 - size::SAME || a.loosens() || b.loosens()));
+            if tuned || now.iter().zip(&sizes).any(|(a, b)| (a - b).abs() > size::SAME) {
+                (sizes, tunes) = (now, set_to);
                 // The old one is shown until this one stands.
                 match if read.tied(&sizes) { Err(String::new()) } else { read.set(&sizes, Some((&names, &meshes))) } {
                     Ok((new, its)) => {
@@ -448,7 +467,8 @@ fn ride(s: &Shared) {
         }
         let since = before.replace(all[0].0).map_or(1.0, |b| (all[0].0 - b).as_secs_f32());
         (rider.fall, rider.goes) = (falls.next(high, since), moves.next(place, since));
-        let moved = rider.ride(rig, &held, &foresee(&known, frame.mul_f32(SEEN)), &press, frame.as_secs_f32());
+        let pose = foresee(&known, frame.mul_f32(SEEN));
+        let moved = rider.ride(rig, &held, &pose, &press, frame.as_secs_f32());
         let trembles = trembling.look(rig, &moved, &known[0].1);
         // The first answer goes to all meshes.
         let also_far = far == 0 || round >= far + FAR || rider.is_new();
@@ -497,6 +517,11 @@ fn ride(s: &Shared) {
             if f.since < 0.3 { one = Some(f) } else if f.fast > 1.5 && l.falls.len() < 20 { f.cuts = rider.cuts - f.cuts.min(rider.cuts); l.falls.push(f) }
         }
         (l.rides, l.ride_ms, l.cut) = (l.rides + 1, l.ride_ms + clock.elapsed().as_secs_f32() * 1e3, cut);
+        // Last: the meshes do not wait for this.
+        drop(d);
+        if crate::wall::is_on() {
+            rig.wall.say(if rig.wall.count() > 0 { rig.room(&pose, &press, &moved) } else { Vec::new() });
+        }
     }
 }
 
@@ -537,5 +562,20 @@ mod bones_move {
         assert_eq!(of(&[(5, 553)]).unwrap(), [Source::Slot(553), Source::On(553, local)]);
         assert_eq!(of(&[(5, 553), (7, 719)]).unwrap(), [Source::Slot(553), Source::Slot(719)]);
         assert!(of(&[(7, 719)]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod late_tests {
+    use super::*;
+
+    #[test]
+    fn a_press_that_comes_after_the_outfit_was_made_is_seen() {
+        let pressed = Press::new(7, vec![(0, ogc::math::v3(0.0, 0.01, 0.0))]);
+        assert!(late(&[5, 7], &pressed));
+        // Nothing pressed yet, another person's mesh, or an outfit made with the press.
+        assert!(!late(&[5, 7], &Press::new(7, Vec::new())));
+        assert!(!late(&[5], &pressed));
+        assert!(!late(&[], &pressed));
     }
 }

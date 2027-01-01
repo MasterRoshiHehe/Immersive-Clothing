@@ -16,8 +16,8 @@ whatever she wears.
 - Loose tops that end above the hips hang down from the breasts instead of folding in under them.
 - Buckles, rings and buttons keep their size.
 - **Top Size**: a worn top can be made smaller or bigger. The setting is in Immersive Bodies.
-- **Cloth physics** on the pleated mini skirt, which swings with her steps and goes up when she falls, the cropped denim jacket, which
-  moves like stiff denim, and the bath towel. You can add more, see below.
+- **Cloth physics** on Lucia's skirts, which swing with her steps, the cropped denim jacket, which moves like stiff denim, and
+  the bath towel. You can add more, see below.
 - Rests while the phone is out.
 
 The contact between skin and cloth is solved with [Offset Geometric Contact](https://doi.org/10.1145/3731205), a method from a
@@ -61,10 +61,19 @@ says which clothes swing and which lines are wrong. `swing=0` in `ogc-cloth.ini`
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. That is rarer since 0.3.11, but it still happens.
-- 0.3.33 is not tried in game yet. The towel and bikini changes since 0.3.21 are not confirmed in play.
+- 0.3.78 is not confirmed in game. The towel and bikini changes since 0.3.21 are not confirmed in play.
 - Number pad 3 is a test key: it slides a short skirt with physics down and up.
 - Don't use 0.3.16: it stops working with a pleated skirt and a tight top.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
+
+## Bug report button (for testers)
+
+A separate, optional download on the **Releases** page: `clip-report-tester-0.4.0.zip`. Copy its `plugins` folder into your VISE folder. In game, press
+**Scroll Lock** when you see a bug and send the one file from `clip-reports\send-me\`. It holds a screenshot, what is worn, body
+sliders, the settings and log ends of Immersive Bodies and Immersive Clothing, warnings from `vise.log`, and file sizes and checksums.
+File paths, your Windows user name and computer name are removed from the text. Look at the screenshot before you send it: Discord or
+Steam notes show in it. If your `ViceHook.ini` has `reload_key=145`, set it to `0` (145 is Scroll Lock).
+Its source is in [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies/tree/main/tools/clip-report).
 
 ## Build
 

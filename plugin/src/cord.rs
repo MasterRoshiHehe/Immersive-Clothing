@@ -1,6 +1,7 @@
 //! The string between the two cups of a bikini top is taut: it goes straight from one to the other, and only skin in front of that
 //! line holds it out. In the game it hangs on the skin's bones and follows her down between the breasts instead. Found by shape
-//! alone: cut upright, the garment is narrow in the middle, stays so to both sides, and then gets wide at a cup.
+//! alone: cut upright, the garment is narrow in the middle, stays so to both sides, and then gets wide at a cup. The strap from
+//! a cup around her side to the knot at her back is as taut: it takes the shortest way over her ([`Side`]).
 use ogc::math::V3;
 
 use crate::bones::Aff;
@@ -32,9 +33,71 @@ const SKIN: ([f32; 2], f32, f32) = ([0.06, 0.44], 0.20, 0.05);
 /// among the cuts each is, and how it was made to lie to the middle there.
 struct Cord { cuts: Vec<Vec<(u32, u32, f32)>>, along: Vec<f32>, mid: Vec<V3>, points: Vec<(u32, f32, V3)> }
 
+/// The strap around one side: its points, how far along it each is from 0 at the cup to 1 at her back, and how high above
+/// or below its middle it was made.
+struct Side { points: Vec<(u32, f32, f32)>, high: [f32; 2], side: f32 }
+/// As made: it begins at this angle from straight ahead, past the cup of a small top, ends so far back, and runs between
+/// these heights.
+const BESIDE: f32 = 0.78;
+const BEHIND: f32 = 0.070;
+const HIGH: [f32; 2] = [0.19, 0.30];
+/// Its ends, over this much of the way, stay where the cup and the knot have them.
+const ENDS: f32 = 0.08;
+/// Skin further to a side than this, as made, is an arm's: no strap lies on it.
+const TORSO: f32 = 0.175;
+impl Side {
+    fn new(made: &[V3], stays: &impl Fn(usize) -> bool, side: f32) -> Option<Side> {
+        let turn = |p: V3| (p.x * side).atan2(0.010 - p.y);
+        let mine: Vec<usize> = (0..made.len()).filter(|&v| { let p = made[v]; !stays(v) && p.x * side > 0.0 && p.y < BEHIND && turn(p) > BESIDE && (HIGH[0]..HIGH[1]).contains(&p.z) }).collect();
+        let (from, to) = mine.iter().fold((f32::MAX, f32::MIN), |a, &v| (a.0.min(turn(made[v])), a.1.max(turn(made[v]))));
+        // A strap that does not reach around her is none.
+        if mine.len() < 8 || to - from < 0.8 { return None }
+        let along = |v: usize| (turn(made[v]) - from) / (to - from);
+        let high = [0.0, 1.0].map(|end: f32| { let z: Vec<f32> = mine.iter().filter(|&&v| (along(v) - end).abs() < ENDS).map(|&v| made[v].z).collect(); z.iter().sum::<f32>() / z.len().max(1) as f32 });
+        let points = mine.iter().map(|&v| (v as u32, along(v), made[v].z - (high[0] + (high[1] - high[0]) * along(v)))).collect();
+        Some(Side { points, high, side })
+    }
+    /// Pulls it tight. `x`: its points and all others, seen from the ribcage. `skin`: the points of her trunk there.
+    fn pull(&self, x: &mut [V3], skin: &[V3]) {
+        let end = |from: f32, x: &[V3]| {
+            let (sum, n) = self.points.iter().filter(|p| (p.1 - from).abs() < ENDS / 2.0).fold((V3::ZERO, 0.0), |(s, n), p| (s + x[p.0 as usize], n + 1.0));
+            (n > 0.0).then(|| sum * (1.0 / f32::max(n, 1.0)))
+        };
+        let (Some(a), Some(b)) = (end(0.0, x), end(1.0, x)) else { return };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let long = dx.hypot(dy);
+        if long < 0.02 { return }
+        // Across the straight way from end to end, away from the middle of her.
+        let mut n = (dy / long, -dx / long);
+        if n.0 * self.side < 0.0 { n = (-n.0, -n.1) }
+        // How far out the string has to go at each place along the way: over every point of her there.
+        const PLACES: usize = 24;
+        let mut need = [0.0f32; PLACES + 1];
+        for p in skin {
+            let (px, py) = (p.x - a.x, p.y - a.y);
+            let t = (px * dx + py * dy) / (long * long);
+            if !(0.02..0.98).contains(&t) || p.x * self.side < 0.0 || (p.z - (a.z + (b.z - a.z) * t)).abs() > 0.012 { continue }
+            let at = (t * PLACES as f32).round() as usize;
+            need[at] = need[at].max(px * n.0 + py * n.1 + OVER);
+        }
+        let at: Vec<f32> = (0..=PLACES).map(|k| k as f32 / PLACES as f32).collect();
+        let way = taut(&at, &need);
+        for &(v, t, high) in &self.points {
+            let f = t.clamp(0.0, 1.0) * PLACES as f32;
+            let k = (f as usize).min(PLACES - 1);
+            let out = way[k] + (way[k + 1] - way[k]) * (f - k as f32);
+            let to = V3 { x: a.x + dx * t + n.0 * out, y: a.y + dy * t + n.1 * out, z: a.z + (b.z - a.z) * t + high };
+            let w = (t.min(1.0 - t) / ENDS).clamp(0.0, 1.0);
+            x[v as usize] = x[v as usize] + (to - x[v as usize]) * w;
+        }
+    }
+}
 #[derive(Default)]
 pub struct Cords {
     all: Vec<Cord>,
+    sides: Vec<Side>,
+    /// The points of her trunk the straps around her sides may lie on.
+    trunk: Vec<u32>,
     /// By point, whether it is one of them.
     of: Vec<bool>,
     /// The faces of the skin in front.
@@ -131,10 +194,13 @@ impl Cords {
         let all = Cord::new(made, &made.iter().map(|p| turned(*p)).collect::<Vec<_>>(), tris, &stays);
         let (up, aside, back) = SKIN;
         let near = |v: &u32| { let p = skin[*v as usize]; p.x.abs() < aside && p.y < back && (up[0]..up[1]).contains(&p.z) };
+        let sides: Vec<Side> = if all.is_empty() { Vec::new() } else { [1.0, -1.0].into_iter().filter_map(|side| Side::new(made, &stays, side)).collect() };
+        let trunk = if sides.is_empty() { Vec::new() } else { let mut t: Vec<u32> = faces.iter().flatten().copied().filter(|&v| skin[v as usize].x.abs() < TORSO).collect(); t.sort_unstable(); t.dedup(); t };
         let skin = if all.is_empty() { Vec::new() } else { faces.iter().filter(|t| t.iter().all(near)).copied().collect() };
         let mut of = vec![false; if all.is_empty() { 0 } else { made.len() }];
         all.iter().flat_map(|c| &c.points).for_each(|p| of[p.0 as usize] = true);
-        Cords { all, of, skin }
+        sides.iter().flat_map(|c| &c.points).for_each(|p| of[p.0 as usize] = true);
+        Cords { all, sides, trunk, of, skin }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -143,7 +209,7 @@ impl Cords {
 
     /// How many points each has.
     pub fn count(&self) -> Vec<usize> {
-        self.all.iter().map(|c| c.points.len()).collect()
+        self.all.iter().map(|c| c.points.len()).chain(self.sides.iter().map(|c| c.points.len())).collect()
     }
 
     /// Whether a point is one of a string.
@@ -183,6 +249,13 @@ impl Cords {
             }).collect();
             c.points.iter().zip(new).filter(|n| n.1.is_finite()).for_each(|(p, new)| x[p.0 as usize] = chest.point(new));
         }
+        if self.sides.is_empty() { return }
+        let her: Vec<V3> = self.trunk.iter().map(|&v| back.point(skin(v as usize))).collect();
+        let mut seen: Vec<V3> = x.iter().map(|p| back.point(*p)).collect();
+        for side in &self.sides {
+            side.pull(&mut seen, &her);
+            side.points.iter().filter(|p| seen[p.0 as usize].is_finite()).for_each(|p| x[p.0 as usize] = chest.point(seen[p.0 as usize]));
+        }
     }
 }
 
@@ -192,6 +265,21 @@ mod tests {
     use ogc::math::v3;
 
     const STILL: Aff = Aff { m: [V3 { x: 1.0, y: 0.0, z: 0.0 }, V3 { x: 0.0, y: 1.0, z: 0.0 }, V3 { x: 0.0, y: 0.0, z: 1.0 }], t: V3 { x: 0.0, y: 0.0, z: 0.0 } };
+
+    #[test]
+    fn a_slack_strap_around_her_side_goes_tight_over_her() {
+        // Her side: a quarter of a cylinder. A strap from beside the cup to the back that sags 3 cm out in the middle.
+        let at = |turn: f32, r: f32| v3(r * turn.sin(), 0.010 - r * turn.cos(), 0.23);
+        let her: Vec<V3> = (0..200).map(|i| at(0.6 + 2.0 * i as f32 / 199.0, 0.14)).collect();
+        let strap: Vec<V3> = (0..=40).map(|i| { let t = i as f32 / 40.0; at(0.8 + 1.3 * t, 0.145 + 0.03 * (std::f32::consts::PI * t).sin()) }).collect();
+        let side = Side::new(&strap, &|_| false, 1.0).unwrap();
+        let mut x = strap.clone();
+        side.pull(&mut x, &her);
+        let out = |p: V3| p.x.hypot(p.y - 0.010);
+        for p in &x[4..37] { assert!((0.140..0.156).contains(&out(*p)), "{p:?} {}", out(*p)) }
+        assert!((x[0] - strap[0]).norm() < 1e-6 && (x[40] - strap[40]).norm() < 1e-6);
+        assert!(Side::new(&strap, &|_| false, -1.0).is_none());
+    }
 
     /// Two triangles with a string of 6 mm between their lower inner corners, 4 cm to each side of the middle.
     fn bikini(string: bool, deep: impl Fn(f32) -> f32) -> (Vec<V3>, Vec<[u32; 3]>) {

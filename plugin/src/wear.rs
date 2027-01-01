@@ -105,6 +105,8 @@ pub struct Shape {
     pub own: Option<crate::size::Own>,
     /// How much each point goes with the skin under it, in a small size. Empty: none does.
     pub with_her: Vec<f32>,
+    /// Its front was taken up further than its back ([`crate::fit::Fit::lifts_front`]).
+    pub high: bool,
 }
 
 impl Shape {
@@ -310,7 +312,8 @@ impl Shape {
         let mut number = HashMap::<u32, u16>::new();
         for m in models {
             for g in &m.geometries {
-                let all = bytes(g.points, g.points_len)?;
+                let mut all = bytes(g.points, g.points_len)?;
+                crate::recall::original(g.points, &mut all);
                 let Some((mut part, at)) = Part::read(g, m.level, &all) else {
                     if m.level == 0 { return None } else { continue }
                 };
@@ -372,7 +375,7 @@ pub fn bra() -> Vec<u32> {
 }
 
 /// The stream of a mesh that only skin has.
-const SKIN_ONLY: u8 = 10;
+pub(crate) const SKIN_ONLY: u8 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Is {
@@ -498,6 +501,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         shape.cups = shape.chest && is == Is::Skin;
         crate::bridge::note(&shape.drawables, shape.across.filter(|a| *a || crate::tent::between(&shape.made, &shape.tris)));
         crate::bridge::note_drape(&shape.drawables, towel);
+        crate::bridge::note_taut(&shape.drawables, crate::tent::TAUT.contains(&[shape.made.len(), shape.tris.len()]));
         let loose = shape.parts[..shape.main].iter().flat_map(|p| &p.loose).filter(|l| **l).count();
         for (f, mut s) in shapes {
             if f.word == 6 {
@@ -518,12 +522,12 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         // What swings here does not also hang on the sheet.
         let kind = crate::sway::kind(&shape);
         let swings = kind.is_some();
-        if kind.is_some_and(|k| k.lifts) { shape.parts.iter_mut().for_each(Part::more_room) }
+        if kind.is_some_and(|k| k.lifts || k.off) { shape.parts.iter_mut().for_each(Part::more_room) }
         // From a distance too it has to go with every frame: what is late by a moment hangs where the cloth was then.
         if swings { shape.parts.iter_mut().for_each(|p| p.far = false) }
         if swings && (!shape.chest || kind.is_some_and(|k| k.press > 0.0)) {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, f32::MIN));
-        } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && crate::size::chosen(&shape.drawables) != 1.0 {
+        } else if shape.across == Some(true) || shape.cups || !hers && !shape.trunk && is != Is::Other && (crate::size::chosen(&shape.drawables) != 1.0 || crate::size::tune(&shape.drawables).loosens()) {
             shape.parts.iter_mut().zip(&shape.places).for_each(|(p, at)| p.take(at, TAKEN));
         }
         out.said.push(format!(

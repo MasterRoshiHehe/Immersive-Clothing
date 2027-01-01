@@ -1,12 +1,15 @@
-For Leonida 1.0.2.1 and VISE. **Needs [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) 1.5.3-r99**: update both together. Copy the `plugins` folder into your VISE folder.
+For Leonida 1.0.2.1 and VISE. **Needs [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) 1.5.3-r100**: update both together. Copy the `plugins` folder into your VISE folder.
 
-**New since 0.3.28**
-- **Cloth also works on Lucia while you play Jason.** Before, it only worked on the person you play, so beside Jason her bra and other clothes kept the game's shape. She has to be in view.
-- **Bikinis**, at the smallest Top Size: narrower cups centred on the nipples, and the breasts pressed further to the middle.
-- **Bath towel**: it now hangs as one sheet from the breasts and swings when she moves.
-- A skirt slid down by the test key (number pad 3) moves with her legs.
+**New: bug report button for testers** (optional, `clip-report-tester-0.4.0.zip` below). Press Scroll Lock and send one file. See the README.
 
-Not tried in game yet.
+**New since 0.3.33**
+- **Skirt physics** for all of Lucia's skirt models. Arms and hands no longer push skirts, so a hand can pass into one.
+- **Small tops** can be set per top (with Immersive Bodies). Short shirts go up in front and sit close at the hem.
+- **String bikinis** and the **bath towel** are reworked. The towel costs much less time per frame.
+- The black Basic Swimsuit is pulled tight, and black flat sheets on clothes are gone.
+- Less twitching in all clothes.
+
+**Not tested:** this version has not been confirmed in game, and the report button has only been run on the maker's PC.
 
 ---
 Vibecoded with Claude. Unofficial and not affiliated with the rightful copyright owners, who reserve all rights to the names and content. No game files are included.

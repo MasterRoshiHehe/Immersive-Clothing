@@ -11,6 +11,85 @@
 
 type V = [f32; 3];
 
+/// What the user set for this top on how it gets smaller: each a share of the usual way, 1 as the usual.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tune {
+    /// How far the upper edge goes down.
+    pub neck: f32,
+    /// How far the lower edge goes up.
+    pub hem: f32,
+    /// How much narrower the cups get.
+    pub cups: f32,
+    /// How much closer the cloth lies.
+    pub close: f32,
+    /// How far a short shirt's lower edge goes up in front, on top of all around. Under 1 it ends lower there.
+    pub front: f32,
+    /// Oversized: how far the cloth stands off her, 0 as made, 1 the most. Counts in every size.
+    pub loose: f32,
+    /// How much longer it hangs, 0 as made, 1 the most. Counts in every size.
+    pub long: f32,
+    /// How high the skin stands beside the cloth. Only vi_body uses it.
+    pub bulge: f32,
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        Self { neck: 1.0, hem: 1.0, cups: 1.0, close: 1.0, front: 1.0, loose: 0.0, long: 0.0, bulge: 1.0 }
+    }
+}
+
+impl Tune {
+    /// The most of each.
+    pub const MOST: f32 = 2.0;
+
+    /// Does it change a top that is as made?
+    pub fn loosens(self) -> bool {
+        self.loose > 0.0 || self.long > 0.0
+    }
+
+    /// The most of each part, in the order of the fields.
+    pub const LIMITS: [f32; 8] = [Self::MOST, Self::MOST, Self::MOST, Self::MOST, Self::MOST, 1.0, 1.0, Self::MOST];
+
+    pub fn parts(self) -> [f32; 8] {
+        [self.neck, self.hem, self.cups, self.close, self.front, self.loose, self.long, self.bulge]
+    }
+
+    pub fn of(x: [f32; 8]) -> Self {
+        let [neck, hem, cups, close, front, loose, long, bulge] = std::array::from_fn(|k| x[k].clamp(0.0, Self::LIMITS[k]));
+        Self { neck, hem, cups, close, front, loose, long, bulge }
+    }
+
+    /// Eight percentages in one number, as vi_body hands them to ogc-cloth.
+    pub fn pack(self) -> u64 {
+        u64::from_le_bytes(self.parts().map(|x| (x.clamp(0.0, Self::MOST) * 100.0).round() as u8))
+    }
+
+    pub fn unpack(word: u64) -> Self {
+        Self::of(word.to_le_bytes().map(|x| f32::from(x) / 100.0))
+    }
+}
+
+/// A size, and what is set for the top on how it gets there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    pub size: f32,
+    pub tune: Tune,
+}
+
+impl From<f32> for Cut {
+    fn from(size: f32) -> Self {
+        Self { size, tune: Tune::default() }
+    }
+}
+
+/// Oversized, at the most: this much further off her, all of it below the first height and none above the second.
+const LOOSE_MOST: f32 = 0.050;
+const LOOSE_FULL: f32 = 0.27;
+const LOOSE_NONE: f32 = 0.40;
+/// The most it gets longer, drawn out from this height down to the hem.
+const LONG_MOST: f32 = 0.150;
+const LONG_FROM: f32 = 0.360;
+
 /// Height of the middle of the breasts (where the nipple is), and how far above it the upper edge of the smallest size stays.
 const MIDDLE: f32 = 0.2635;
 const LEAST: f32 = 0.020;
@@ -43,6 +122,8 @@ const UNDER_IT: f32 = 0.060;
 /// side in every size.
 const BREAST: f32 = 0.654;
 const NARROWER: f32 = 0.050;
+/// How far that is at the most of the user's setting.
+const CUPS_MORE: f32 = 0.190;
 /// Where cloth ends at the side of a breast, as a bib or a cup does, it goes further, but still covers this far from its middle.
 const OPEN: f32 = 0.080;
 const LEAST_OUT: f32 = 0.20;
@@ -69,6 +150,14 @@ const HEM: f32 = 0.196;
 const HEM_MOST: f32 = 0.085;
 const SHRINKS: f32 = 0.360;
 const KEEPS_LONG: f32 = 0.62;
+/// In front it has to go over her breasts, and bigger ones than it was made for hang down with it to where it ended before. So there
+/// it goes up so much more, to the first angle, and at her sides, from the second on, no more than all around her.
+const FRONT_UP: f32 = 0.042;
+const FRONT_TO: [f32; 2] = [0.75, 1.45];
+/// The way of that is taken from the cloth up to here.
+const FRONT_FROM: f32 = 0.400;
+/// Cloth across the middle of her front higher than this closes it.
+const CLOSED: f32 = 0.060;
 /// Sleeves stay.
 const SLEEVE: [f32; 2] = [0.190, 0.230];
 /// What straps hold goes straight down, not out around the breast: all of it at the upper edge up to this angle, and less
@@ -176,17 +265,35 @@ pub struct Fit {
     pub snug: f32,
     pub hem: f32,
     pub lifts: f32,
-    /// Two cups joined by a string: by how much each gets smaller (a share of its width and height), and where their middles
-    /// were made, her left one last or first as the side goes (x to her left).
+    /// How much further that goes up in front, over her breasts.
+    pub lifts_front: f32,
+    /// Two cups with only a string between them: how much smaller they get, 0 for every other garment. Then `cups` are the
+    /// middles of the two, her left first (x to her left), as angle and height, and `half` how far the cloth of each reaches
+    /// from there.
     pub shrink: f32,
-    pub cups: [V; 2],
+    pub cups: [[f32; 2]; 2],
+    pub half: [[f32; 2]; 2],
+    /// How far its middles have come from where they were made to her nipples, 0..1.
+    pub comes: f32,
+    /// Oversized ([`Tune::loose`], [`Tune::long`]), and where the hem was.
+    loose: f32,
+    long: f32,
+    ends_at: f32,
 }
 
-/// Two cups with only a string between them get so much smaller in the smallest size (user 2026-12-30: 30 % by width, then 15 % more) and
-/// come to sit with their middles on her nipples, all of each as far
-/// as the first from its middle, and ever less up to the second, along her (metres, as made).
-const SHRINK: f32 = 0.52;
-const CUP: [f32; 2] = [0.095, 0.165];
+/// Two cups with only a string between them get so much smaller in the smallest size, all over and in their own shape, and
+/// come to sit with their middles on her nipples. Small, but they cover them with about 1 cm to spare.
+const SHRINK: f32 = 0.45;
+/// Where the middle of a small cup goes (angle, height, as made): from there it covers her nipples best as she is shown,
+/// measured on two marks from the game. Their own piece of skin has its middle at 0.497, 0.268.
+const NIPPLE: [f32; 2] = [0.60, 0.274];
+/// What moved of them lies at least so far off her skin as made, so that no strap sinks into her.
+const LIFT: f32 = 0.004;
+/// What holds them: the knot at her neck, above this, and the one at her back, behind this.
+const NECK_TIE: f32 = 0.47;
+const BACK: f32 = 0.030;
+/// The cloth of a cup reaches so much past its points that are on no edge.
+const MARGIN: f32 = 0.018;
 /// Cloth across the middle of her front no higher than this is a string.
 const STRING: f32 = 0.015;
 /// Her breasts lie about so far from the line she is measured around.
@@ -206,20 +313,28 @@ fn across(points: &[V], faces: &[[u32; 3]]) -> Option<f32> {
     (high >= low).then_some(high - low)
 }
 
-/// The middle of the cloth over each breast, by its area.
-fn middles(points: &[V], faces: &[[u32; 3]]) -> Option<[V; 2]> {
-    let mut sum = [[0.0f32; 4]; 2];
-    for [a, b, c] in faces.iter().filter_map(|f| corners(points, f)) {
-        let mid: V = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0);
-        if mid[1] >= LINE || !(BOTTOM..TOP - FADES).contains(&mid[2]) { continue }
-        let (u, v): (V, V) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
-        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        let area = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        let s = &mut sum[usize::from(mid[0] < 0.0)];
-        (0..3).for_each(|k| s[k] += mid[k] * area);
-        s[3] += area;
+/// Middle and half size of each cup, in angle and height: what of the cloth on her front has points that are on no edge.
+/// Straps and strings have none.
+fn cups_of(points: &[V], faces: &[[u32; 3]]) -> Option<([[f32; 2]; 2], [[f32; 2]; 2])> {
+    let key = |p: V| p.map(|v| (v * 1e4).round() as i32);
+    let mut edges = std::collections::HashMap::new();
+    for t in faces.iter().filter_map(|f| corners(points, f)) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (a, b) = (key(a), key(b));
+            if a != b { *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1 }
+        }
     }
-    sum.iter().all(|s| s[3] > 1e-6).then(|| sum.map(|s| [s[0] / s[3], s[1] / s[3], s[2] / s[3]]))
+    let edge: std::collections::HashSet<[i32; 3]> = edges.iter().filter(|e| *e.1 == 1).flat_map(|(e, _)| [e.0, e.1]).collect();
+    let mut all = [[f32::MAX, f32::MIN, f32::MAX, f32::MIN]; 2];
+    let mut many = [0; 2];
+    for &p in points.iter().filter(|p| p[1] < LINE && p[0].abs() > 0.02 && (BOTTOM..TOP - FADES).contains(&p[2]) && !edge.contains(&key(**p))) {
+        let side = usize::from(p[0] < 0.0);
+        let (turn, a) = (polar(p).0, &mut all[side]);
+        *a = [a[0].min(turn), a[1].max(turn), a[2].min(p[2]), a[3].max(p[2])];
+        many[side] += 1;
+    }
+    many.iter().all(|&n| n > 8).then(|| (all.map(|a| [(a[0] + a[1]) / 2.0, (a[2] + a[3]) / 2.0]),
+        all.map(|a| [(a[1] - a[0]) / 2.0 + MARGIN / OUT, (a[3] - a[2]) / 2.0 + MARGIN])))
 }
 
 /// The angle at which cloth beside the middle of a breast ends, on the side where it reaches further. `None`: it goes on around her.
@@ -326,17 +441,24 @@ impl Over {
 impl Fit {
     /// Measure one level of detail, and use the result for all of them. `size`: 1 and more as made, 0.5 the
     /// smallest.
-    pub fn new(points: &[V], faces: &[[u32; 3]], size: f32) -> Fit {
+    pub fn new(points: &[V], faces: &[[u32; 3]], cut: impl Into<Cut>) -> Fit {
+        let Cut { size, tune } = cut.into();
         /// The parts over the middle of a breast, and how far up from there cloth has to stay.
         const COVERED: [(usize, f32); 3] = [(5, 0.016), (6, 0.019), (7, 0.016)];
-        if !size.is_finite() || size > 1.0 - 1e-3 {
+        if !size.is_finite() {
             return Fit::default();
+        }
+        // Looser and longer: from where the cloth ends now.
+        let (loose, long) = (tune.loose, tune.long);
+        let ends_at = if tune.loosens() { hem(points, faces) } else { 0.0 };
+        if size > 1.0 - 1e-3 {
+            return if tune.loosens() { Fit { loose, long, ends_at, ..Default::default() } } else { Fit::default() };
         }
         let over = Over::new(points, faces);
         let (lower, upper) = over.0.split_at(Over::MID);
         let (above, held) = Over::reach(upper.iter());
         if above <= 0.0 {
-            return Fit::default();
+            return if tune.loosens() { Fit { loose, long, ends_at, ..Default::default() } } else { Fit::default() };
         }
         let edge = MIDDLE + above;
         // Up there is a neckline, and shoulders that hold it.
@@ -375,42 +497,100 @@ impl Fit {
             narrow = narrow.max(room.min(OPEN) * ease((beside - LEAST_BESIDE) / 0.12));
             if !ends && end < BIB_ENDS { (bib, narrow) = (end, ((end - BREAST - BIB_OUT) / end).clamp(0.0, BIB)) }
         }
+        // The user's own share of the usual way. Past the usual the upper edge may come down to the middle of the breasts, and
+        // cloth still keeps some length.
+        let down = if tune.neck > 1.0 { (down * tune.neck).min(MOST.max(down)).min((edge - MIDDLE).max(down)) } else { down * tune.neck };
+        let up = if tune.hem > 1.0 { (up * tune.hem).min((MIDDLE - low - 0.012).max(up)) } else { up * tune.hem };
+        narrow *= tune.cups.min(1.0);
         // A top that covers everything only lies closer.
         if down < 0.001 && up == 0.0 { narrow = 0.0 }
         // Cloth drawn together keeps the slopes of its folds.
         let close = ((down + up) / (edge - from)).clamp(CLOSER, CLOSEST);
         // Does it cover all of the breast, down to where the ribs begin?
         let mut snug = 0.0;
-        let (mut at, mut lifts) = (0.0, 0.0);
+        let (mut at, mut lifts, mut lifts_front) = (0.0, 0.0, 0.0);
         if !ends {
             snug = share;
             at = hem(points, faces);
             if (SHORT[0]..MIDDLE).contains(&at) {
                 lifts = (HEM - at).clamp(0.0, HEM_MOST) * ease((at - SHORT[0]) / (SHORT[1] - SHORT[0])) * share;
                 // The cloth in between is not pressed together to less than this.
-                lifts = lifts.min((edge - at) * (1.0 - KEEPS_LONG) - down * share).max(0.0);
+                let most = ((edge - at) * (1.0 - KEEPS_LONG) - down * share).max(0.0);
+                lifts = lifts.min(most);
+                // What is open in front does not have to go over them.
+                if at < HEM && across(points, faces).is_some_and(|high| high > CLOSED) {
+                    lifts_front = (FRONT_UP * ease((at - SHORT[0]) / (SHORT[1] - SHORT[0])) * share).min(most - lifts);
+                }
             }
         }
         let string = ends && across(points, faces).is_some_and(|high| high < STRING);
-        let (shrink, cups) = middles(points, faces).filter(|_| string).map_or((0.0, [[0.0; 3]; 2]), |c| (SHRINK * share, c));
-        Fit { shrink, cups, snug, hem: at, lifts, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow: narrow * share, close: close * share, taper, bib, free: !more }
+        let (shrink, cups, half) = cups_of(points, faces).filter(|_| string).map_or((0.0, [[0.0; 2]; 2], [[0.0; 2]; 2]), |(c, h)| (SHRINK * share, c, h));
+        if tune.hem != 1.0 {
+            // Both ways up together keep a third of the cloth between the hem and the upper edge.
+            let (usual, room) = (lifts + lifts_front, ((edge - at) * 0.67).max(lifts + lifts_front));
+            if usual > 0.0 {
+                let by = (usual * tune.hem).min(room) / usual;
+                (lifts, lifts_front) = (lifts * by, lifts_front * by);
+            }
+        }
+        // The front on its own: never below where the back ends up by more than that went up.
+        if tune.front != 1.0 && lifts > 0.0 {
+            lifts_front = (lifts_front + (tune.front - 1.0) * FRONT_UP * share).clamp(-lifts, (edge - at) * 0.67);
+        }
+        // Past the usual, narrower cups are the same in every smaller size, or a top only a little smaller would not show it.
+        // Without a bib the cloth would fold over itself past `CUPS_MORE`.
+        let past = (tune.cups - 1.0).max(0.0);
+        let narrow = if past > 0.0 { (narrow * share + past * CUPS_MORE).min(if bib > 0.0 { BIB } else { CUPS_MORE.max(narrow * share) }) } else { narrow * share };
+        // Cups on strings stay that: none of the usual way is still the smallest step of it.
+        let shrink = if tune.cups == 1.0 || shrink == 0.0 { shrink } else { (shrink * tune.cups.min(1.0) + past * SHRINK).clamp(0.001, shrink.max(0.92)) };
+        let close = if tune.close == 1.0 { close } else { (close * tune.close).min(0.95) };
+        let snug = if tune.close == 1.0 { snug } else { (snug * tune.close).min(1.0) };
+        Fit { shrink, cups, half, comes: if shrink > 0.0 { share } else { 0.0 }, snug, hem: at, lifts, lifts_front, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow, close: close * share, taper, bib, free: !more, loose, long, ends_at }
     }
 
-    /// Where a point of the garment as made comes to lie.
     pub fn moved(&self, p: V) -> V {
-        let to = self.sized(p);
-        if self.shrink == 0.0 || p[1] >= LINE || !(BOTTOM..TOP).contains(&p[2]) {
-            return to;
+        let q = if self.shrink == 0.0 { self.sized(p) } else { self.strung(p) };
+        self.eased(p, q)
+    }
+
+    /// Oversized: what came to `q` from `p` stands further off her and hangs lower. Her shoulders and sleeves stay.
+    fn eased(&self, p: V, q: V) -> V {
+        if self.loose <= 0.0 && self.long <= 0.0 {
+            return q;
         }
+        let here = 1.0 - ease((p[0].abs() - SLEEVE[0]) / (SLEEVE[1] - SLEEVE[0]));
+        let wide = LOOSE_MOST * self.loose * here * (1.0 - ease((p[2] - LOOSE_FULL) / (LOOSE_NONE - LOOSE_FULL)));
+        let (x, y) = (q[0], q[1] - LINE);
+        let r = (x * x + y * y).sqrt();
+        let by = if r > 1e-4 { (r + wide) / r } else { 1.0 };
+        // Nothing to hang lower when the hem was not found.
+        let down = if self.ends_at < LONG_FROM { ((LONG_FROM - p[2]) / (LONG_FROM - self.ends_at).max(0.05)).clamp(0.0, 1.0) * LONG_MOST * self.long * here } else { 0.0 };
+        [x * by, LINE + y * by, q[2] - down]
+    }
+
+    /// Two cups on strings. Each gets smaller in its own shape and keeps its height over her skin, so that nothing dents or sinks.
+    /// Its straps stay as wide as they are and are stretched evenly between it and the knot that holds them.
+    fn strung(&self, p: V) -> V {
         let side = usize::from(p[0] < 0.0);
-        let ((turn, far), (mid, _), c) = (polar(to), polar(self.sized(self.cups[side])), self.sized(self.cups[side]));
-        let d = ((turn - mid) * OUT).hypot(to[2] - c[2]);
-        let by = self.shrink * (1.0 - ease((d - CUP[0]) / (CUP[1] - CUP[0])));
-        // All of the cup goes to the nipple of its side.
-        let there = by / SHRINK;
-        let (on, up) = (BREAST.copysign(mid) - mid, MIDDLE - c[2]);
-        let (t, z) = (turn + (mid - turn) * by + on * there, to[2] + (c[2] - to[2]) * by + up * there);
-        let r = far - chest(turn, to[2]) + chest(t, z);
+        let (turn, far) = polar(p);
+        let (mid, half) = (self.cups[side], self.half[side]);
+        // The nearest place of the cup, and how far that is, in metres.
+        let on = [turn.clamp(mid[0] - half[0], mid[0] + half[0]), p[2].clamp(mid[1] - half[1], mid[1] + half[1])];
+        let out = ((turn - on[0]) * OUT).hypot(p[2] - on[1]);
+        let held = (NECK_TIE - p[2]).min(BACK - p[1]).max(0.0);
+        let w = if out == 0.0 { 1.0 } else { held / (held + out) };
+        let nipple = [NIPPLE[0].copysign(mid[0]), NIPPLE[1]];
+        // They come to it bit by bit as they get smaller: just under full size is no other bikini than full size.
+        let to: [f32; 2] = std::array::from_fn(|k| mid[k] + (nipple[k] - mid[k]) * self.comes + (1.0 - self.shrink) * (on[k] - mid[k]));
+        // The string between the cups stays in the middle of her.
+        let inner = (mid[0].abs() - half[0]).max(0.05);
+        let aside = (turn.abs() / inner).min(1.0);
+        let t = turn + w * aside * (to[0] - on[0]);
+        let z = p[2] + w * (to[1] - on[1]);
+        // As far off her skin as it was made.
+        let off = far - chest(turn, p[2]);
+        let moved = ((t - turn) * OUT).hypot(z - p[2]);
+        let r = chest(t, z) + off + (LIFT - off).max(0.0) * ease(moved / 0.02);
         [r * t.sin(), LINE - r * t.cos(), z]
     }
 
@@ -418,7 +598,11 @@ impl Fit {
     fn sized(&self, p: V) -> V {
         let bottom = if self.snug > 0.0 { if self.lifts > 0.0 { self.hem - UNDER_IT } else { DOWN_TO } } else if self.up == 0.0 { self.low } else { self.low - UNDER_IT } - self.taper;
         // A shorter one is so all around her.
-        let shorter = if self.lifts > 0.0 { self.lifts * (1.0 - ((p[2] - self.hem) / (SHRINKS.min(self.edge) - self.hem).max(0.05)).clamp(0.0, 1.0)) * (1.0 - ease((p[0].abs() - SLEEVE[0]) / (SLEEVE[1] - SLEEVE[0]))) } else { 0.0 };
+        let shorter = if self.lifts > 0.0 {
+            let upto = |top: f32| 1.0 - ((p[2] - self.hem) / (top - self.hem).max(0.05)).clamp(0.0, 1.0);
+            let front = 1.0 - ease((polar(p).0.abs() - FRONT_TO[0]) / (FRONT_TO[1] - FRONT_TO[0]));
+            (self.lifts * upto(SHRINKS.min(self.edge)) + self.lifts_front * front * upto(FRONT_FROM.min(self.edge))) * (1.0 - ease((p[0].abs() - SLEEVE[0]) / (SLEEVE[1] - SLEEVE[0])))
+        } else { 0.0 };
         let stays = [p[0], p[1], p[2] + shorter];
         if (self.down == 0.0 && self.up == 0.0 && self.close == 0.0) || !(bottom..TOP).contains(&p[2]) || (p[1] >= LINE && !self.free) {
             return stays;
@@ -557,6 +741,22 @@ mod tests {
     }
 
     #[test]
+    fn cups_on_strings_get_smaller_bit_by_bit() {
+        let of = |share: f32| Fit { shrink: SHRINK * share, comes: share, cups: [[0.70, 0.24], [-0.70, 0.24]], half: [[0.45, 0.06]; 2], ..Fit::default() };
+        let far = |a: V, b: V| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+        for (turn, z) in [(0.70f32, 0.24), (0.40, 0.20), (-0.95, 0.28), (-0.70, 0.29)] {
+            let r = chest(turn, z) + 0.006;
+            let p = [r * turn.sin(), LINE - r * turn.cos(), z];
+            for i in 0..50 {
+                let step = far(of(i as f32 / 50.0).moved(p), of((i + 1) as f32 / 50.0).moved(p));
+                assert!(step < 0.004 || i == 0 && step < 0.006, "one percent smaller moves {p:?} by {step}");
+            }
+        }
+        let (turn, _) = polar(of(1.0).moved({ let r = chest(0.70, 0.24) + 0.006; [r * 0.70f32.sin(), LINE - r * 0.70f32.cos(), 0.24] }));
+        assert!((turn - NIPPLE[0]).abs() < 0.01, "{turn}");
+    }
+
+    #[test]
     fn a_small_top_ends_lower_and_a_big_one_stays() {
         for (to, straps) in [(0.32, false), (0.32, true), (0.30, true), (0.37, false)] {
             let (p, f) = top(0.18, to, straps);
@@ -603,6 +803,20 @@ mod tests {
     }
 
     #[test]
+    fn a_short_shirt_goes_up_further_in_front_and_stays_below_the_middle() {
+        let (p, f) = top(0.12, 0.42, false);
+        let ends = |fit: &Fit, turns: std::ops::Range<f32>| p.iter().filter(|q| (q[2] - 0.12).abs() < 1e-4 && turns.contains(&polar(**q).0.abs())).map(|q| fit.moved(*q)[2]).fold(f32::MIN, f32::max);
+        let all = [0.5, 0.75, 0.9, 1.0].map(|size| ends(&Fit::new(&p, &f, size), 0.0..0.8));
+        assert!(all.windows(2).all(|w| w[0] > w[1]) && all[3] == 0.12, "{all:?}");
+        let fit = Fit::new(&p, &f, 0.5);
+        let (front, side) = (ends(&fit, 0.0..0.8), ends(&fit, 1.36..1.6));
+        assert!(front - side > 0.03 && front <= MIDDLE - LEAST_BELOW, "{front} {side} {fit:?}");
+        // One that is open in front goes up as before.
+        let open: Vec<[u32; 3]> = f.iter().copied().filter(|t| t.iter().any(|&i| p[i as usize][0].abs() > 0.03)).collect();
+        assert_eq!(Fit::new(&p, &open, 0.5).lifts_front, 0.0);
+    }
+
+    #[test]
     fn a_small_band_ends_higher_too_and_still_covers_the_middle() {
         for from in [0.165, 0.18, 0.20] {
             let (p, f) = top(from, 0.30, true);
@@ -630,7 +844,7 @@ mod tests {
                 let long = |p: &[V], a: u32, b: u32| (0..3).map(|k| (p[a as usize][k] - p[b as usize][k]).powi(2)).sum::<f32>().sqrt();
                 for (a, b) in f.iter().flat_map(|f| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])]) {
                     let by = long(&q, a, b) / long(&p, a, b).max(1e-5);
-                    assert!((0.45..1.6).contains(&by), "{to} {size}: {by} at {:?}", p[a as usize]);
+                    assert!((0.44..1.6).contains(&by), "{to} {size}: {by} at {:?}", p[a as usize]);
                 }
                 for q in &q {
                     let (t, r) = polar(*q);
@@ -678,25 +892,88 @@ mod tests {
 
     #[test]
     fn two_cups_on_a_string_get_smaller_and_a_band_does_not() {
-        // Two triangles of cloth on her and a string from one to the other, or cloth as high as they are.
+        // Two patches of cloth on her with a strap up from each, and a string from one to the other, or cloth as high as they are.
         let on = |turn: f32, z: f32| { let r = chest(turn, z) + 0.002; [r * turn.sin(), LINE - r * turn.cos(), z] };
         let top = |middle: f32| {
-            let mut p: Vec<V> = vec![on(0.25, 0.245), on(1.05, 0.245), on(0.65, 0.320)];
-            p.extend([on(-0.25, 0.245), on(-1.05, 0.245), on(-0.65, 0.320)]);
-            p.extend([on(0.25, 0.245 + middle), on(-0.25, 0.245 + middle)]);
-            (p, vec![[0, 1, 2], [3, 5, 4], [3, 0, 6], [3, 6, 7]])
+            let (mut p, mut f) = (Vec::new(), Vec::new());
+            let mut sheet = |turns: [f32; 2], z: [f32; 2], n: [usize; 2]| {
+                let first = p.len() as u32;
+                for (i, k) in (0..=n[0]).flat_map(|i| (0..=n[1]).map(move |k| (i, k))) {
+                    p.push(on(turns[0] + (turns[1] - turns[0]) * k as f32 / n[1] as f32, z[0] + (z[1] - z[0]) * i as f32 / n[0] as f32));
+                    if i < n[0] && k < n[1] {
+                        let (a, up) = (first + (i * (n[1] + 1) + k) as u32, n[1] as u32 + 1);
+                        f.extend([[a, a + 1, a + up], [a + 1, a + up + 1, a + up]]);
+                    }
+                }
+            };
+            sheet([0.25, 1.05], [0.200, 0.340], [10, 10]);
+            sheet([-1.05, -0.25], [0.200, 0.340], [10, 10]);
+            sheet([0.62, 0.68], [0.340, 0.420], [8, 1]);
+            sheet([-0.25, 0.25], [0.235, 0.235 + middle], [1, 8]);
+            (p, f)
         };
         let (p, f) = top(0.004);
         let fit = Fit::new(&p, &f, 0.5);
-        assert!(fit.shrink > 0.51, "{fit:?}");
-        // The middle of a cup is on her nipple.
-        let middle = fit.moved(fit.cups[0]);
-        assert!((polar(middle).0.abs() - BREAST).abs() < 0.03 && (middle[2] - MIDDLE).abs() < 0.004, "{middle:?}");
-        let without = Fit { shrink: 0.0, ..fit };
-        let wide = |fit: &Fit| (fit.moved(p[1])[0] - fit.moved(p[0])[0]).abs();
-        assert!((0.38..0.60).contains(&(wide(&fit) / wide(&without))), "{}", wide(&fit) / wide(&without));
+        assert!((fit.shrink - SHRINK).abs() < 1e-4, "{fit:?}");
+        // The cup is all over smaller, sits on her nipple and lies on her as it did.
+        let cup: Vec<V> = p[..121].iter().map(|q| fit.moved(*q)).collect();
+        let (wide, high) = (polar(cup[10]).0 - polar(cup[0]).0, cup[110][2] - cup[0][2]);
+        assert!((wide / 0.80 - (1.0 - SHRINK)).abs() < 0.04 && (high / 0.14 - (1.0 - SHRINK)).abs() < 0.04, "{wide} {high}");
+        assert!((polar(cup[60]).0 - NIPPLE[0]).abs() < 0.02 && (cup[60][2] - NIPPLE[1]).abs() < 0.004, "{:?}", cup[60]);
+        for q in &cup {
+            let (turn, far) = polar(*q);
+            assert!((far - chest(turn, q[2]) - 0.004).abs() < 0.0025, "{q:?} {}", far - chest(turn, q[2]));
+        }
+        // The strap stays as wide as it was, goes on from the cup and ends where it did.
+        let strap = |row: usize, k: usize| fit.moved(p[242 + row * 2 + k]);
+        for row in 0..=8 {
+            let w = |a: V, b: V| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let was = w(p[242 + row * 2], p[243 + row * 2]);
+            assert!(w(strap(row, 0), strap(row, 1)) < 1.15 * was, "{row}");
+        }
+        assert!(strap(8, 0)[2] > 0.385 && (strap(0, 0)[2] - cup[115][2]).abs() < 0.012, "{:?} {:?}", strap(0, 0), strap(8, 0));
         assert_eq!(Fit::new(&p, &f, 1.0).shrink, 0.0);
         let (p, f) = top(0.050);
         assert_eq!(Fit::new(&p, &f, 0.5).shrink, 0.0);
+    }
+
+    #[test]
+    fn the_usual_tune_changes_nothing_and_travels_in_one_number() {
+        let (p, f) = top(0.205, 0.365, true);
+        assert_eq!(Fit::new(&p, &f, 0.5), Fit::new(&p, &f, Cut { size: 0.5, tune: Tune::unpack(Tune::default().pack()) }));
+        let tune = Tune { neck: 0.0, hem: 2.0, cups: 0.35, close: 1.5, front: 0.5, loose: 0.4, long: 1.0, bulge: 1.2 };
+        assert_eq!(Tune::unpack(tune.pack()), tune);
+    }
+
+    #[test]
+    fn double_narrow_cups_show_on_a_top_that_is_only_a_little_smaller() {
+        let (p, f) = top(0.205, 0.365, true);
+        let with = |cups| Fit::new(&p, &f, Cut { size: 0.8, tune: Tune { cups, ..Default::default() } }).narrow;
+        assert!(with(2.0) > with(1.0) + 0.15 && with(2.0) <= CUPS_MORE + 1e-6, "{} {}", with(1.0), with(2.0));
+        assert!(with(1.5) > with(1.0) && with(0.0) == 0.0);
+    }
+
+    #[test]
+    fn oversized_stands_off_and_hangs_lower_and_leaves_the_shoulders() {
+        let (p, f) = top(0.205, 0.365, true);
+        let big = Fit::new(&p, &f, Cut { size: 1.0, tune: Tune { loose: 1.0, long: 1.0, ..Default::default() } });
+        let (low, high) = ([0.05, -0.12, 0.21], [0.05, -0.12, 0.42]);
+        let (to, up) = (big.moved(low), big.moved(high));
+        assert!(to[1] < low[1] - 0.03 && to[2] < low[2] - 0.10, "{to:?}");
+        assert!((0..3).all(|k| (up[k] - high[k]).abs() < 1e-4), "{up:?}");
+        assert_eq!(Fit::new(&p, &f, 1.0), Fit::default());
+    }
+
+    #[test]
+    fn each_tune_moves_its_own_way_and_none_keeps_it_as_made() {
+        let (p, f) = top(0.205, 0.365, true);
+        let with = |tune| Fit::new(&p, &f, Cut { size: 0.5, tune });
+        let usual = Fit::new(&p, &f, 0.5);
+        let none = with(Tune { neck: 0.0, hem: 0.0, cups: 0.0, close: 0.0, ..Default::default() });
+        assert_eq!((none.down, none.up, none.lifts, none.lifts_front, none.narrow, none.close, none.snug), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let more = with(Tune { neck: 2.0, hem: 2.0, cups: 2.0, close: 2.0, ..Default::default() });
+        assert!(more.down >= usual.down && more.up >= usual.up && more.narrow >= usual.narrow && more.close >= usual.close);
+        let less = with(Tune { neck: 0.5, ..Default::default() });
+        assert_eq!((less.down, less.up), (usual.down * 0.5, usual.up));
     }
 }

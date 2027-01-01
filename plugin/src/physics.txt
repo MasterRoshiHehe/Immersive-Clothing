@@ -8,7 +8,8 @@
 ;   share   how far the hem may go, as a share of how long it hangs
 ;   bend    1: gives evenly from top to hem, more: mostly near the hem
 ;   whole   1: all below its top swings, also from walking and turning (skirts). 0: only what hangs free (jackets)
-;   lifts   1: goes up when she falls. Only for what is wider at the hem than at the hips, and not longer than 50 cm
+;   off     1: a skirt that can be taken off: it slides down her and can be left undrawn
+;   lifts   1: goes up when she falls, from the waistband. Not longer than 120 cm
 fabric pleats   weight=250 stiff=1.12 calm=0.22 share=0.43 bend=1.0 whole=1 lifts=1
 fabric denim    weight=400 stiff=1.60 calm=0.35 share=0.15 bend=1.4 whole=0 lifts=0
 ; Not yet seen in the game:
@@ -20,7 +21,39 @@ fabric heavy    weight=350 stiff=1.25 calm=0.30 share=0.30 bend=1.2 whole=1 lift
 ;   from    m above her waist where it begins to hang. Left out: 5 cm below its own top (a skirt's waistband)
 ;   often   swings a second, most  the furthest it goes in m: instead of stiff and share. Any key of the fabric too.
 wear jacketdenim_fr1_007 5220 5390 denim from=0.32 often=2.0 most=0.045
-wear skirtpencil_fr1_008 1902 1781 pleats often=1.4 most=0.13
+wear skirtpencil_fr1_008 1902 1781 pleats off=1 often=1.4 most=0.13
+
+; Every other skirt of hers, by what it is made of. Values are estimates, not yet seen in the game.
+fabric denimskirt weight=420 stiff=1.55 calm=0.38 share=0.12 bend=1.5 whole=1 lifts=1 off=1
+fabric leather    weight=600 stiff=1.65 calm=0.50 share=0.07 bend=1.6 whole=1 lifts=1 off=1
+fabric twill      weight=340 stiff=1.35 calm=0.35 share=0.15 bend=1.3 whole=1 lifts=1 off=1
+fabric suiting    weight=300 stiff=1.35 calm=0.33 share=0.14 bend=1.3 whole=1 lifts=1 off=1
+fabric jersey     weight=220 stiff=1.10 calm=0.27 share=0.28 bend=1.1 whole=1 lifts=1 off=1
+fabric sequin     weight=480 stiff=1.20 calm=0.48 share=0.18 bend=1.2 whole=1 lifts=1 off=1
+fabric drape      weight=170 stiff=1.05 calm=0.23 share=0.42 bend=1.0 whole=1 lifts=1 off=1
+fabric gauze      weight=110 stiff=1.05 calm=0.26 share=0.52 bend=1.0 whole=1 lifts=1 off=1
+wear skirtboho_fr1_001 2538 2983 gauze most=0.03
+wear skirtboho_fr1_002 3539 3862 gauze most=0.03
+wear skirtboho_fr1_002_lw 2960 3908 gauze most=0.02 bend=2
+wear skirtpencil_fr1_000 1985 2333 suiting
+wear skirtpencil_fr1_001 2961 2998 suiting
+wear skirtpencil_fr1_003 2091 1813 denimskirt share=0.18 stiff=1.16
+wear skirtpencil_fr1_004 2556 2542 drape
+wear skirtpencil_fr1_006 1460 1496 sequin share=0.081
+wear skirtpencil_fr1_007 3356 3781 drape most=0.03
+wear skirtpencil_fr1_012 2690 2168 denimskirt most=0.025
+wear skirtpencil_fr1_013 1850 1801 jersey
+wear skirtpencil_fr1_014 2002 2050 suiting
+wear skirtpencil_fr1_016 1503 1724 jersey
+wear skirtpencil_fr1_017 3137 2696 denimskirt
+wear skirtpencil_fr1_018 2673 2543 leather share=0.105 stiff=1.24
+wear skirtpencil_fr1_020 1162 1446 jersey
+wear skirttube_fr1_000 2555 2434 jersey
+wear skirttube_fr1_001 3688 3964 jersey most=0.03
+wear skirttube_fr1_002 2123 3485 gauze most=0.03
+wear skirttube_fr1_003 2801 2559 twill
+wear skirttube_fr1_004 1790 2836 drape share=0.2 bend=1.4
+wear skirttube_fr1_004_long 3021 3592 drape share=0.14 bend=1.8
 
 ; A thick terry bath towel. It is held around her breasts and pressed into them; a small size only makes it shorter.
 fabric towel weight=450 stiff=1.2 calm=0.35 share=0.18 bend=1.4

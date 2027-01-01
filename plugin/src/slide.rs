@@ -53,11 +53,16 @@ pub fn seen() {
     SEEN.store(now(), Relaxed);
 }
 
+/// Whether a skirt is off its place now.
+pub fn off() -> bool {
+    let at = SEEN.load(Relaxed);
+    at != 0 && now() - at < 500
+}
+
 /// For vi_body: 1 while a skirt is off its place, so that the skin it covers as made is to be drawn.
 #[unsafe(no_mangle)]
 pub extern "system" fn ogc_cloth_slid() -> i32 {
-    let at = SEEN.load(Relaxed);
-    (at != 0 && now() - at < 500) as i32
+    (off() || crate::hide::GONE.load(Relaxed)) as i32
 }
 
 /// `u`, 0 as made to 1 all down, `dt` seconds further.

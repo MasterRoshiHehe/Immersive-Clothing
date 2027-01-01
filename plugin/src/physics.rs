@@ -32,6 +32,7 @@ fn set(k: &mut Kind, word: &str) -> Result<(), String> {
         "press" => k.press = v.clamp(0.5, 0.98),
         "short" => k.short = v.clamp(0.0, 0.4),
         "lifts" => k.lifts = v != 0.0,
+        "off" => k.off = v != 0.0,
         _ => return Err(wrong()),
     }
     Ok(())
@@ -113,12 +114,12 @@ mod tests {
         let mut t = Table::default();
         assert_eq!(t.add(OWN), Vec::<String>::new());
         let of = |t: &Table, n: &str| t.wears.iter().find(|w| w.0.starts_with(n)).map(|w| w.2);
-        let (j, s) = (of(&t, "jacketdenim").unwrap(), of(&t, "skirtpencil").unwrap());
+        let (j, s) = (of(&t, "jacketdenim").unwrap(), of(&t, "skirtpencil_fr1_008").unwrap());
         assert_eq!((j.often, j.calm, j.most, j.from, j.bend, j.lifts, j.whole), (2.0, 0.35, 0.045, Some(0.32), 1.4, false, false));
         assert_eq!((s.often, s.calm, s.most, s.from, s.bend, s.lifts, s.whole), (1.4, 0.22, 0.13, None, 1.0, true, true));
         let said = t.add("wear a 10 20 light most=0.05\r\nwear b 1 x light\nwear c 1 2 wool\nfoo\nwear skirtpencil_fr1_008 off\nwear jacketdenim_fr1_007 5220 5390 heavy ; other\nwear d 1 2 light size=3");
         assert_eq!(said.len(), 4, "{said:?}");
-        assert_eq!((of(&t, "a").unwrap().most, of(&t, "skirtpencil"), of(&t, "jacketdenim").unwrap().whole), (0.05, None, true));
+        assert_eq!((of(&t, "a").unwrap().most, of(&t, "skirtpencil_fr1_008"), of(&t, "jacketdenim").unwrap().whole), (0.05, None, true));
     }
 
     #[test]

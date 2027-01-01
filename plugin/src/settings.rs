@@ -17,11 +17,13 @@ pub struct Settings {
     pub phone_rest: bool,
     /// Whether what hangs free swings.
     pub swing: bool,
+    /// vi_body is told how much room a tight top leaves her skin.
+    pub live_wall: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true, phone_rest: true, swing: true }
+        Settings { enabled: true, threads: 4, iterations: 3, parts: 4, budget: 0.3, wide: true, phone_rest: true, swing: true, live_wall: true }
     }
 }
 
@@ -44,6 +46,8 @@ wide=1
 phone_rest=1
 ; 1 lets the clothes swing that are named in the mod, or in physics.txt beside this file.
 swing=1
+; 1 keeps her soft breasts inside a tight top as it is drawn now (needs vi_body). 0: as before, by a guess.
+live_wall=1
 ";
 
 impl Settings {
@@ -59,6 +63,7 @@ impl Settings {
                 "wide" => s.wide = v != 0.0,
                 "phone_rest" => s.phone_rest = v != 0.0,
                 "swing" => s.swing = v != 0.0,
+                "live_wall" => s.live_wall = v != 0.0,
                 "budget" => s.budget = v.clamp(0.05, 5.0),
                 _ => {}
             }

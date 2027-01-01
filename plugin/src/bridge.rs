@@ -10,6 +10,19 @@ static RULE: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
 /// Drawables that hang from her breasts however long they are: towels.
 static DRAPE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
+static TAUT: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a garment is one of those pulled taut between the breasts.
+pub fn note_taut(drawables: &[usize], is: bool) {
+    let Ok(mut all) = TAUT.lock() else { return };
+    all.retain(|d| !drawables.contains(d));
+    if is { all.extend(drawables) }
+}
+
+pub fn taut(drawables: &[usize]) -> bool {
+    TAUT.lock().is_ok_and(|all| drawables.iter().any(|d| all.contains(d)))
+}
+
 pub fn note_drape(drawables: &[usize], does: bool) {
     let mut all = DRAPE.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|d| !drawables.contains(d));

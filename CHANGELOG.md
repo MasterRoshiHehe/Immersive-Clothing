@@ -2,6 +2,7 @@
 
 Each version is one commit. All of it is vibecoded with Claude. Until 0.3.8 the mod was called OGC Cloth.
 
+- **0.3.78**: All changes since 0.3.33 in one: skirt physics for all her skirts, per-top settings, reworked string bikinis and towel, less twitching, bug report button for testers. Needs Immersive Bodies build 100. Not tried in game.
 - **0.3.33**: A sliding skirt moves with her legs. Not tried in game.
 - **0.3.32**: Cloth also works on Lucia beside a played Jason.
 - **0.3.31**: The whole towel is one hanging sheet.

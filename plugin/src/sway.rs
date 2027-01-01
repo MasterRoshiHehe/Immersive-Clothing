@@ -34,6 +34,8 @@ pub struct Kind {
     pub bend: f32,
     /// Whether all of it goes up when she falls, see `lift`.
     pub lifts: bool,
+    /// A skirt that can be taken off: it slides down her and can be left undrawn, whether it goes up in a fall or not.
+    pub off: bool,
     /// Whether all below its top swings, also where it lies on her, and by how she goes through the world.
     pub whole: bool,
     /// A towel: held around her breasts. The size it is pressed into them as, in every size the user sets; 0: not one.
@@ -43,7 +45,7 @@ pub struct Kind {
 }
 
 impl Default for Kind {
-    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, whole: true, press: 0.0, short: 0.0 } }
+    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, off: false, whole: true, press: 0.0, short: 0.0 } }
 }
 
 impl Kind {
@@ -263,7 +265,8 @@ impl Sway {
         if faces.is_empty() { return self }
         let all = skin;
         let skin = Body::new(low.len(), &faces, &low.iter().map(|v| all[*v as usize]).collect::<Vec<_>>());
-        if let Some((middle, from)) = self.lift.as_ref().map(Lift::waist) {
+        let waist = self.lift.as_ref().map(Lift::waist).or_else(|| crate::lift::belt(made, self.mine.clone(), self.kind.from).filter(|_| self.kind.off));
+        if let Some((middle, from)) = waist {
             self.slide = crate::slide::Slide::new(all, body.iter().flatten().copied(), middle, from);
         }
         let place: HashMap<usize, &Point> = self.points.iter().map(|p| (p.v, p)).collect();
@@ -279,8 +282,13 @@ impl Sway {
         self
     }
 
+    /// Whether a point is of a skirt: all below its top swings.
+    pub fn all_swings(&self, v: usize) -> bool {
+        self.kind.whole && self.kind.press == 0.0 && self.mine.contains(&v)
+    }
+
     /// A garment that only its top holds is simulated below that, and no spring moves it.
-    pub fn simulated(mut self, made: &[V3], mine: Range<usize>, body: impl FnOnce() -> Vec<u32>) -> Sway {
+    pub fn simulated(mut self, made: &[V3], mine: Range<usize>, body: impl FnOnce() -> Vec<[u32; 3]>) -> Sway {
         if self.kind.press > 0.0 {
             if let Some(cloth) = crate::cloth::Cloth::new(made, mine, body()) { self.cloth = Some(cloth); self.points.clear(); self.hers = None }
         }
@@ -308,9 +316,9 @@ impl Sway {
     /// Goes up with the air when she falls, last of all. `fall`: how fast, m/s. `made`, `hang` and `out` are of all clothes, and
     /// `near` the same of each mesh seen from close by, with which points of `made` each of its points follows.
     pub fn lift<'a>(&self, x: &mut Swing, fall: f32, dt: f32, made: &[V3], hang: &[Aff], skin: &[Aff], out: &mut [V3], near: impl Iterator<Item = (&'a [V3], usize, Box<dyn Fn(usize) -> Aff + Sync + 'a>, &'a mut [V3])>) {
-        let Some(l) = &self.lift else { return };
+        if self.lift.is_none() && self.slide.is_none() { return }
         if !is_on() { (x.1, x.3) = (Up::default(), 0.0); return }
-        x.1.go_with(fall, l.upright(hang), dt.min(PAUSE));
+        if let Some(l) = &self.lift { x.1.go_with(fall, l.upright(hang), dt.min(PAUSE)) }
         x.3 = match &self.slide { Some(_) => crate::slide::next(x.3, dt), None => 0.0 };
         if x.3 > 0.0 && let Some(s) = &self.slide {
             crate::slide::seen();
@@ -319,6 +327,7 @@ impl Sway {
             near.filter(|n| r.contains(&n.1)).for_each(|(made, _, hang, out)| s.set(u, skin, made, hang, out));
             return;
         }
+        let Some(l) = &self.lift else { return };
         if !x.1.is() { return }
         let bent = l.bend(&x.1, hang);
         let r = self.mine.clone();

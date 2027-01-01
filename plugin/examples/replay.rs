@@ -125,6 +125,41 @@ fn hit(at: V3, n: V3, p: V3, q: V3, r: V3) -> Option<f32> {
 }
 
 /// One moment of the running game, held still.
+/// MOVE=1: the seconds saved beside the first mark (`move-NN.bin`), played as they were: CLOCK=1 RIDE=1 with FROM and FRAMES
+/// counted at FPS from the oldest moment. No SWING, WALK or PRESS with it.
+fn moved() -> Option<Vec<ogc_cloth::tape::Moment>> {
+    let args: Vec<String> = std::env::args().collect();
+    std::env::var("MOVE").ok()?;
+    let file = args.get(3)?.replace("outfit-", "move-");
+    let moments = std::fs::read(&file).ok().and_then(|b| ogc_cloth::tape::read(&b)).filter(|m| !m.is_empty());
+    Some(moments.unwrap_or_else(|| panic!("MOVE: {file} cannot be read")))
+}
+
+/// The moment at `t` seconds, the next one and how far between them.
+fn moment(m: &[ogc_cloth::tape::Moment], t: f32) -> (usize, usize, f32) {
+    let ms = (t.max(0.0) * 1e3) as u32;
+    let i = m.partition_point(|m| m.ms <= ms).saturating_sub(1);
+    let k = (i + 1).min(m.len() - 1);
+    (i, k, if k == i { 0.0 } else { ((t * 1e3 - m[i].ms as f32) / (m[k].ms - m[i].ms).max(1) as f32).clamp(0.0, 1.0) })
+}
+
+/// What a press adds to each point of a part that begins at `from` in a shape.
+fn said_on(press: &ogc_cloth::press::Press, from: usize, made: &mut [V3], by: f32) {
+    for (k, (v, way)) in press.by.iter().enumerate() {
+        if let Some(p) = made.get_mut(from + *v as usize) { *p = *p + (*way + press.tucked.get(k).copied().unwrap_or(V3::ZERO)) * by; }
+    }
+}
+
+/// The shape as made of `shape`, with her skin as vi_body had it at `now` instead of at the mark.
+fn as_then(shape: &Shape, mut made: Vec<V3>, mark: &ogc_cloth::press::Press, now: &ogc_cloth::press::Press) -> Vec<V3> {
+    let mut from = 0;
+    for part in shape.parts.iter().take(shape.main) {
+        if part.at.points == now.points { said_on(mark, from, &mut made[..from + part.own.len()], -1.0); said_on(now, from, &mut made[..from + part.own.len()], 1.0); }
+        from += part.own.len();
+    }
+    made
+}
+
 fn mark(a: &[String]) -> Case {
     let (mut found, sk) = dump::first(&a[0], &a[1]);
     // ADD="file virtual-size drawable": worn as well.
@@ -154,9 +189,12 @@ fn mark(a: &[String]) -> Case {
     } else { keys };
     if std::env::var("BONES").is_ok() { for t in &keys[0] { println!("BONE {:.3} {:.3} {:.3}", t.t.x, t.t.y, t.t.z); } }
     let ways = var("WAYS", 10.0) as usize;
-    let mut poses = vec![keys[0].clone()];
+    let mut poses: Vec<Pose> = vec![keys[0].clone()];
     for k in keys.windows(2).filter(|k| k.len() == 2) {
         poses.extend((1..=ways).map(|i| k[0].iter().zip(&k[1]).map(|(a, b)| a.toward(b, i as f32 / ways as f32)).collect::<Pose>()));
+    }
+    if let Some(m) = moved() {
+        poses = m.iter().map(|m| (0..names.len()).map(|i| Skeleton::one(&m.bones, i).unwrap_or(poses[0][i])).collect()).collect();
     }
     Case { found, data: sk.data, names, poses, more: Vec::new(), sent }
 }
@@ -431,7 +469,19 @@ fn main() {
             return;
         }
     }
+    // vi-NN.bin beside the outfit: the press and the sizes as vi_body said them at the mark. NOVI=1: as if it were not there.
+    let args: Vec<String> = std::env::args().collect();
+    let vi = args.get(3).filter(|_| args[1] == "mark" && std::env::var("NOVI").is_err()).and_then(|f| std::fs::read(f.replace("outfit-", "vi-")).ok()).and_then(|b| ogc_cloth::mark::Vi::read(&b));
     let mut sizes = ogc_cloth::size::all(&worn);
+    if let Some(vi) = &vi {
+        if std::env::var("SIZE").is_err() {
+            for (s, size) in worn.skin.iter().chain(&worn.cloth).zip(&mut sizes).filter(|p| !p.0.trunk) {
+                *size = s.drawables.iter().filter_map(|d| vi.sizes.iter().find(|v| v.0 == *d as u64 && (v.1 - 1.0).abs() > ogc_cloth::size::SAME)).next().map_or(1.0, |v| v.1.clamp(0.5, 1.3));
+            }
+        }
+        println!("vi_body at the mark: {} points of the skin pressed, sizes {sizes:?}", vi.press.by.len());
+    }
+    let said = vi.map(|v| v.press).filter(|_| pressed == 0.0);
     // OSIZE=1.3: the size of what lies over another garment.
     if let Ok(o) = std::env::var("OSIZE") {
         let of = ogc_cloth::over::order(&worn.skin.iter().chain(&worn.cloth).collect::<Vec<_>>());
@@ -439,7 +489,8 @@ fn main() {
         of.iter().filter(|l| l.1).for_each(|l| sizes[l.0] = o.parse().unwrap());
     }
     let worn = ogc_cloth::size::sized(&worn, &sizes);
-    let mut s = match scene::Scene::new(&worn, &rest, &Default::default()) { Ok(s) => s, Err(e) => { println!("NOTHING to do: {e}"); return } };
+    let at_mark = said.clone().unwrap_or_default();
+    let mut s = match scene::Scene::new(&worn, &rest, &at_mark) { Ok(s) => s, Err(e) => { println!("NOTHING to do: {e}"); return } };
     s.said.iter().for_each(|s| println!("{s}"));
     println!("read {:.0} ms, set up {:.0} ms", read.as_secs_f32() * 1e3, (t.elapsed() - read).as_secs_f32() * 1e3);
     // A bone the person lacks stays as made on the one it hangs on.
@@ -571,7 +622,9 @@ fn main() {
         let (a, b) = (&c.poses[0], c.poses.last().unwrap());
         // WALK=n: through all poses instead, n of them a second.
         let walk = var("WALK", 0.0);
-        let real = |t: f32| -> Pose { if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
+        let tape = moved();
+        let at_the_mark = said.clone().unwrap_or_default();
+        let real = |t: f32| -> Pose { if let Some(m) = &tape { let (i, k, u) = moment(m, t); return c.poses[i].iter().zip(&c.poses[k]).map(|(a, b)| a.toward(b, u)).collect(); } if walk > 0.0 { let k = (t * walk).max(0.0); let n = c.poses.len(); let (i, u) = (k as usize, k.fract()); return c.poses[i % n].iter().zip(&c.poses[(i + 1) % n]).map(|(a, b)| a.toward(b, u)).collect(); } let u = (1.0 - (t * hz * std::f32::consts::TAU).cos()) / 2.0 * var("SIZE", 1.0); a.iter().zip(b).map(|(a, b)| a.toward(b, u)).collect() };
         // SWING=mm: her breasts swing up and down by that much each way, `RUN_HZ` steps a second, and to the sides once in two of
         // them, as in a run; the clothes' bones take the share vi_body gives them.
         let swing = var("SWING", 0.0) * 1e-3;
@@ -622,7 +675,8 @@ fn main() {
         let high = |t: f32| { let t = (t - (var("FROM", 60.0) + 6.0) * dt).max(0.0); let hop = var("HOP", 0.0); if hop > 0.0 { (hop * t - 4.905 * t * t).max(0.0) } else { -(4.905 * t * t).min(var("FALL", 0.0)) } };
         // The press comes and goes with the swing. IGNORE=1: the clothes are not told.
         let share = |t: f32| if turns { (1.0 - (t * var("WAYS_HZ", 1.8) * std::f32::consts::TAU).cos()) / 2.0 } else if from_list { 1.0 } else if pressed > 0.0 { 0.6 + 0.4 * (t * hz * std::f32::consts::TAU).cos() } else { 0.0 };
-        let told = |t: f32| if pressed > 0.0 && std::env::var("IGNORE").is_err() { press(share(t)) } else { Default::default() };
+        let moved_told = moved();
+        let told = |t: f32| if std::env::var("IGNORE").is_ok() { Default::default() } else if let Some(m) = moved_told.as_ref() { (*m[moment(m, t).0].press).clone() } else if pressed > 0.0 { press(share(t)) } else { said.clone().unwrap_or_default() };
         let mut before: Vec<V3> = Vec::new();
         let mut past: Vec<Vec<V3>> = Vec::new();
         let mut film: Vec<(Vec<Vec<V3>>, Vec<Vec<V3>>)> = Vec::new();
@@ -690,6 +744,11 @@ fn main() {
                     let made: Vec<V3> = made.iter().map(|m| *m + way(*m, by)).collect();
                     return points(&v.shape, &made, &m);
                 }
+                if let Some(t) = &tape {
+                    // Her skin is drawn `LATE` frames on, like the bones.
+                    let now = &t[moment(t, when(f + var("LATE", 0.0) as i32)).0].press;
+                    return points(&v.shape, &as_then(&v.shape, made.clone(), &at_the_mark, now), &m);
+                }
                 points(&v.shape, made, &m)
             }).collect();
             // FARS=n: the meshes for a distance of what swings, as fresh as can be and n frames old: how far their points are from the
@@ -715,7 +774,7 @@ fn main() {
                 }
             }
             {
-                let m: Vec<Vec<V3>> = seen.iter().map(|v| { let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); points(&v.shape, &v.shape.made, &m) }).collect();
+                let m: Vec<Vec<V3>> = seen.iter().map(|v| { let m: Vec<Aff> = bones(&v.bones, &pose).iter().zip(&v.shape.names).map(|(t, n)| t.matrix().after(&rest.whole(*n).and_then(|a| a.inverse()).unwrap_or(Aff::ZERO))).collect(); match &tape { Some(t) => points(&v.shape, &as_then(&v.shape, v.shape.made.clone(), &at_the_mark, &t[moment(t, when(f + var("LATE", 0.0) as i32)).0].press), &m), None => points(&v.shape, &v.shape.made, &m) } }).collect();
                 film.push((at.clone(), m));
             }
             // OUT=dir: what is worn and the skin as they are at last, and as the game has them: numbers of points and faces, points, points of the
@@ -1193,6 +1252,26 @@ fn main() {
                 say += &format!("  {a} over {b}: {share:5.2}% {deep:4.1} mm");
                 let e = sum.entry((a, b, kind)).or_default();
                 e.0 += share; e.1 = e.1.max(deep); e.2 += 1;
+            }
+        }
+        if let Ok(to) = std::env::var("MESH") {
+            for (i, v) in seen.iter().enumerate() {
+                let top = ogc_cloth::drop::is_top(&v.shape.made, &v.shape.tris);
+                let mut made = v.shape.made.clone();
+                let mut from = 0;
+                let mut moved_parts = 0;
+                for part in v.shape.parts.iter().take(v.shape.main) {
+                    if let Some(t) = s.targets.iter().find(|t| t.part.at.points == part.at.points) {
+                        for (o, q) in made[from..].iter_mut().zip(&s.pack(t).0[garment::BOX_WORDS..]) { let u = part.packing.unpack(*q); *o = v3(u[0] as f32, u[1] as f32, u[2] as f32); }
+                        moved_parts += 1;
+                    }
+                    from += part.own.len();
+                }
+                let mut out = format!("{} {} {} {}\n", top as u8, v.layer, made.len(), v.shape.tris.len());
+                for (a, b) in v.shape.made.iter().zip(&made) { out += &format!("{} {} {} {} {} {}\n", a.x, a.y, a.z, b.x, b.y, b.z) }
+                for t in &v.shape.tris { out += &format!("{} {} {}\n", t[0], t[1], t[2]) }
+                if top { eprintln!("TOP piece {} layer {} points {} parts moved {}", v.piece, v.layer, made.len(), moved_parts) }
+                std::fs::write(format!("{to}-{i}"), out).unwrap();
             }
         }
         // How far points went from where the game has them; and of the ones over 10 mm, how many the skin was nowhere near.
