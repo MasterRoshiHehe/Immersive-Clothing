@@ -18,6 +18,9 @@ whatever she wears.
 - **Top Size**: a worn top can be made smaller or bigger. The setting is in Immersive Bodies.
 - **Cloth physics** on Lucia's skirts, which swing with her steps, the cropped denim jacket, which moves like stiff denim, and
   the bath towel. You can add more, see below.
+- Skirts, shorts and other bottoms can slide down and be pulled back up, and tops pull down to under the breasts
+  ([Immersive Undress](https://github.com/MasterRoshiHehe/Immersive-Undress) uses this).
+- Tops are in shape soon after a change, and remembered after a restart. Breasts keep their size under a jacket over a top.
 - Rests while the phone is out.
 
 The contact between skin and cloth is solved with [Offset Geometric Contact](https://doi.org/10.1145/3731205), a method from a
@@ -29,7 +32,7 @@ cost about three times as much.
 | What | Version |
 |---|---|
 | Leonida, Xbox Series version, running on PC through a runtime | **1.0.2.1** |
-| [VISE](https://github.com/letilav0/VISE) | played on **1.0.0**, **1.2.0** and **1.2.1** |
+| [VISE](https://github.com/letilav0/VISE) | made for **1.2.6** (earlier versions played on 1.0.0, 1.2.0 and 1.2.1) |
 | [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) | the version named in its release notes. The two share how Top Size works, so don't mix old and new |
 
 ## Install
@@ -61,7 +64,7 @@ says which clothes swing and which lines are wrong. `swing=0` in `ogc-cloth.ini`
 - Still wrong: some open jackets, vests and cardigans, some one-piece outfits, small patches of skin on a few strapless
   tops, and shirts that touch her arm while she moves.
 - Up to 0.3.10 it often had to start over on a piece and sometimes gave up on an outfit. That is rarer since 0.3.11, but it still happens.
-- 0.3.78 is not confirmed in game. The towel and bikini changes since 0.3.21 are not confirmed in play.
+- 0.3.116 and 0.3.78 are not confirmed in game. The towel and bikini changes since 0.3.21 are not confirmed in play.
 - Number pad 3 is a test key: it slides a short skirt with physics down and up.
 - Don't use 0.3.16: it stops working with a pleated skirt and a tight top.
 - Tops are changed in memory only. No game function is hooked and no file is written besides its own settings and log.
@@ -87,7 +90,7 @@ The version is the one it is played with. Others may work too. Close the game be
 | Mod | What happens | Settings |
 |---|---|---|
 | [Leonida Outfitters](https://github.com/SirReborn/leonida-outfitters) (2.3.3, version Immersive) | Its clothes are kept off her body like any other. Some one-piece costumes still go wrong. | Nothing for this mod. For Immersive Bodies: `no_filler=0`, `wear_anything=0` and `hide_body=1` in `WardrobeStudio.ini` |
-| [OStimGTA](https://github.com/charleskleinman/OStimGTA) (5.8.0.1) | Its cloth fix and body physics work on the same hair, clothes and body. | In `OStimGTA.ini`: `enableBodyPhysics=false` and `hairClothFix=0` |
+| [OStimGTA](https://github.com/charleskleinman/OStimGTA) (6.0.1.2) | Its cloth fix and body physics work on the same hair, clothes and body. | In `OStimGTA.ini`: `enableBodyPhysics=false` and `hairClothFix=0` |
 
 ## Works together with
 
