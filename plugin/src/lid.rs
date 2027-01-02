@@ -131,6 +131,11 @@ mod live {
             l
         }
 
+        /// What is left out of the list at `meshlets`.
+        pub fn of(&self, meshlets: usize) -> Option<&Words> {
+            self.0.iter().find(|m| m.0.meshlets == meshlets).map(|m| &m.1)
+        }
+
         /// How many are left out now.
         pub fn show(&self) -> usize {
             self.0.iter().filter(|m| set(m, true, self.1) == Some(true)).count()

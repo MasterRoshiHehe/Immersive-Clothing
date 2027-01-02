@@ -1,7 +1,7 @@
 //! An untied string bikini top: while a mod wants it, its points leave her and fall as cloth, and end up lying in front of her
 //! the way the floor model of the same top does, which can then take its place. All in the space of her bones, where she looks
 //! along y and z is up; what she goes and turns in the world is taken back off the cloth, so it stays where it falls.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 
@@ -60,7 +60,21 @@ pub fn is_one(drawables: &[usize], made: &[V3], tris: &[[u32; 3]]) -> bool {
     KNOWN.lock().is_ok_and(|known| drawables.iter().any(|d| known.contains(d))) || is_top(made, tris)
 }
 
+/// Asked several times for each garment she wears, and it takes a while: what was found stays known by the shape.
 pub fn is_top(made: &[V3], tris: &[[u32; 3]]) -> bool {
+    static SEEN: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+    let shape = made.iter().flat_map(|p| [p.x, p.y, p.z]).map(f32::to_bits).chain(tris.iter().flatten().copied());
+    let shape = crate::recall::number(shape.map(u64::from));
+    if let Some(is) = SEEN.lock().ok().and_then(|s| s.get(&shape).copied()) { return is }
+    let is = looks_so(made, tris);
+    if let Ok(mut seen) = SEEN.lock() {
+        if seen.len() > 4096 { seen.clear() }
+        seen.insert(shape, is);
+    }
+    is
+}
+
+fn looks_so(made: &[V3], tris: &[[u32; 3]]) -> bool {
     let points: Vec<[f32; 3]> = made.iter().map(|p| [p.x, p.y, p.z]).collect();
     crate::fit::Fit::new(&points, tris, 0.5).shrink > 0.0
 }

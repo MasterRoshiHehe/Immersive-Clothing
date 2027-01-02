@@ -38,14 +38,18 @@ pub struct Kind {
     pub off: bool,
     /// Whether all below its top swings, also where it lies on her, and by how she goes through the world.
     pub whole: bool,
+    /// Shorts that can be taken off: they slide down her, each leg of them round that leg. Nothing of them swings.
+    pub legs: bool,
     /// A towel: held around her breasts. The size it is pressed into them as, in every size the user sets; 0: not one.
     pub press: f32,
+    /// A skirt hung as a tube of cloth from its waistband, see `skirt`.
+    pub sheet: bool,
     /// How much higher its hem is in the smallest size, m.
     pub short: f32,
 }
 
 impl Default for Kind {
-    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, off: false, whole: true, press: 0.0, short: 0.0 } }
+    fn default() -> Self { Kind { weight: 250.0, stiff: 1.1, share: 0.4, often: 0.0, calm: 0.25, most: 0.0, from: None, bend: 1.0, lifts: false, off: false, legs: false, whole: true, press: 0.0, short: 0.0, sheet: false } }
 }
 
 impl Kind {
@@ -67,6 +71,8 @@ const SOONER: f32 = 0.35;
 const WIND: f32 = 0.0016;
 const BLOWN: f32 = 0.045;
 
+/// A face with a longer side than this, m, is not cloth that lies on her.
+const SPANS: f32 = 0.1;
 /// So far off what is under it it stays, m.
 const OFF: f32 = 0.003;
 /// How free cloth is that lies on something, of what it would be with this much room under it.
@@ -137,6 +143,9 @@ pub struct Sway {
     slide: Option<crate::slide::Slide>,
     /// Held at its top only and simulated below, instead of springs.
     pub cloth: Option<crate::cloth::Cloth>,
+    pub skirt: Option<crate::skirt::Skirt>,
+    /// Of her skin's points those that are no arm.
+    pub body: Vec<u32>,
 }
 
 /// The skin under cloth that lies right over it, and which of her points that is made of. A leg comes forward under it and cloth
@@ -164,6 +173,9 @@ impl Over {
         // Some cloth is made to go through her or across, such as what closes a skirt at its top: that stays as it is.
         let lies = |t: &&[u32; 3]| {
             let [a, b, c] = t.map(|v| made[v as usize]);
+            // Nor does a face that spans her, corner to corner: the lid of the Denim Cutoff Mini Skirt pushed three points of
+            // its side 5 cm out in a spike (user 2027-01-02).
+            if [(a, b), (b, c), (c, a)].iter().any(|(p, q)| (*p - *q).norm() > SPANS) { return false }
             let (mid, n) = ((a + b + c) * (1.0 / 3.0), (b - a).cross(c - a).normalized());
             skin.nearest(mid, REACH).is_none_or(|(q, up, _)| (mid - q).dot(up) > -WITHIN && n.dot(up).abs() > ALIKE)
         };
@@ -226,6 +238,7 @@ fn soft(x: f32) -> f32 {
 impl Sway {
     /// `mine`: its points in `made`. `tied`: how much a point is held by an arm, or by the game. `under`: all it lies over.
     pub fn new(kind: Kind, made: &[V3], mine: Range<usize>, tied: impl Fn(usize) -> f32 + Sync, under: &Body) -> Option<Sway> {
+        if kind.legs { return Some(Sway { kind, points: Vec::new(), hers: None, slide: None, cloth: None, skirt: None, body: Vec::new(), lift: None, mine }) }
         let loose: Vec<usize> = mine.clone().filter(|v| tied(*v) < 0.99).collect();
         let (low, high) = loose.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(made[*v].z), a.1.max(made[*v].z)));
         let from = kind.from.unwrap_or(high - BELT);
@@ -249,12 +262,28 @@ impl Sway {
             if kind.whole { out = V3 { z: 0.0, ..made[v] - middle } }
             Some(Point { v, below: from - made[v].z, down, around: made[v].x.atan2(-made[v].y), free, out: out.normalized(), room, own })
         }).collect::<Vec<_>>();
-        (!points.is_empty()).then_some(Sway { kind, points, hers: None, slide: None, cloth: None, lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
+        (!points.is_empty()).then_some(Sway { kind, points, hers: None, slide: None, cloth: None, skirt: None, body: Vec::new(), lift: if kind.lifts { Lift::new(made, mine.clone(), mine.end..made.len(), kind.from) } else { None }, mine })
+    }
+
+    /// Where its points begin among those of all clothes.
+    pub fn starts(&self) -> usize {
+        self.mine.start
+    }
+
+    /// How low shorts that can slide reach.
+    pub fn slides_from(&self, made: &[V3]) -> Option<f32> {
+        self.slide.as_ref().filter(|_| self.kind.legs).map(|_| made[self.mine.clone()].iter().fold(f32::MAX, |a, p| a.min(p.z)))
     }
 
     /// `skin`: all of hers as made, `body`: its faces without the arms. `made` and `tris`: of all clothes. `near`: of each mesh seen
     /// from close by its points as made, its faces, and which points of `made` each follows.
     pub fn over<'a>(mut self, skin: &[V3], body: &[[u32; 3]], made: &[V3], tris: &[[u32; 3]], near: impl Iterator<Item = (&'a [V3], &'a [[u32; 3]], &'a [([u32; 3], [f32; 3])])>) -> Sway {
+        if self.kind.legs {
+            if let Some((middle, from)) = crate::lift::belt(made, self.mine.clone(), self.kind.from) {
+                self.slide = crate::slide::Slide::new(skin, body.iter().flatten().copied(), middle, from).map(|s| s.legs(skin, body.iter().flatten().copied(), &made[self.mine.clone()]));
+            }
+            return self
+        }
         let (lo, hi) = self.points.iter().map(|p| made[p.v]).fold((made[self.points[0].v], made[self.points[0].v]), |a, p| (a.0.min(p), a.1.max(p)));
         let room = V3 { x: REACH, y: REACH, z: REACH };
         let (lo, hi) = (lo - room, hi + room);
@@ -288,9 +317,13 @@ impl Sway {
     }
 
     /// A garment that only its top holds is simulated below that, and no spring moves it.
-    pub fn simulated(mut self, made: &[V3], mine: Range<usize>, body: impl FnOnce() -> Vec<[u32; 3]>) -> Sway {
+    pub fn simulated(mut self, made: &[V3], mine: Range<usize>, body: impl Fn() -> Vec<[u32; 3]>) -> Sway {
         if self.kind.press > 0.0 {
-            if let Some(cloth) = crate::cloth::Cloth::new(made, mine, body()) { self.cloth = Some(cloth); self.points.clear(); self.hers = None }
+            if let Some(cloth) = crate::cloth::Cloth::new(made, mine.clone(), body()) { self.cloth = Some(cloth); self.points.clear(); self.hers = None }
+        }
+        if self.kind.sheet {
+            let faces = body();
+            if let Some(skirt) = crate::skirt::Skirt::new(made, mine) { self.body = faces.into_iter().flatten().collect(); self.body.sort_unstable(); self.body.dedup(); self.skirt = Some(skirt); self.points.clear(); self.hers = None; self.lift = None }
         }
         self
     }
@@ -319,7 +352,7 @@ impl Sway {
         if self.lift.is_none() && self.slide.is_none() { return }
         if !is_on() { (x.1, x.3) = (Up::default(), 0.0); return }
         if let Some(l) = &self.lift { x.1.go_with(fall, l.upright(hang), dt.min(PAUSE)) }
-        x.3 = match &self.slide { Some(_) => crate::slide::next(x.3, dt), None => 0.0 };
+        x.3 = match &self.slide { Some(_) if !self.kind.legs || crate::slide::bottoms().wanted(self.mine.len()) => crate::slide::next(x.3, dt), _ => 0.0 };
         if x.3 > 0.0 && let Some(s) = &self.slide {
             crate::slide::seen();
             let (r, u) = (self.mine.clone(), x.3);
@@ -355,7 +388,7 @@ impl Sway {
 
 /// One garment's swing: of each point how far it is from where it hangs, how fast that changes, where that was and how fast it went.
 #[derive(Default)]
-pub struct Swing(Vec<[V3; 4]>, Up, f32, f32, pub crate::cloth::State);
+pub struct Swing(Vec<[V3; 4]>, Up, f32, f32, pub crate::cloth::State, pub crate::skirt::State);
 
 /// What a spring makes of a way and a speed in `h` seconds, without any force: exact, so that it never runs away.
 fn spring(k: &Kind, h: f32) -> [f32; 4] {
@@ -367,12 +400,24 @@ fn spring(k: &Kind, h: f32) -> [f32; 4] {
 
 impl Swing {
     /// How far up it is, 0 to 1, and how upright her hips are, 1 to -1.
+    /// How far down a skirt taken off is.
+    pub fn slid(&self) -> f32 {
+        self.3
+    }
+
     pub fn up(&self) -> (f32, f32) {
         (self.1.u, self.1.upright)
     }
 
     /// `hang`: how each point hangs on its bones, `game`: where, `moved`: how far contact has it from there. Adds the ways, as made.
     /// `goes`: how she goes through the world.
+    /// How far down shorts of her skin are now, 0 to 1.
+    pub fn slides(&mut self, points: usize, dt: f32) -> f32 {
+        self.3 = if is_on() && crate::slide::bottoms().wanted(points) { crate::slide::next(self.3, dt) } else { 0.0 };
+        if self.3 > 0.0 { crate::slide::seen() }
+        self.3
+    }
+
     pub fn go(&mut self, s: &Sway, hang: &[Aff], game: &[V3], moved: &[V3], dt: f32, goes: Goes, out: &mut [V3]) {
         if !is_on() { self.0.clear(); return }
         let new = self.0.len() != s.points.len() || !(1e-4..PAUSE).contains(&dt);

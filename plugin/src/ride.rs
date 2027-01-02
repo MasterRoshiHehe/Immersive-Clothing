@@ -77,6 +77,8 @@ const WORTH: [f32; 2] = [1.05, 1.15];
 const DOWN: f32 = 0.001;
 /// A point of a piece in another size is no further than this from where it was made.
 const HOME: f32 = 1.0;
+/// Below this height as made (her hips are at 0), m, an arm pushes no cloth: her hand goes into it, as without the mod.
+const ARMS_FROM: f32 = 0.1;
 /// So many cm2 torn or folded over are too much.
 const SPOILT: f32 = 60.0;
 /// Of a large garment this share of it, or a long coat would be let go for less than a bra.
@@ -128,6 +130,12 @@ pub struct Rig {
     /// Points of small tops among the skin, each with the face of her trunk it goes with and by how much at each corner.
     pub follow: Vec<(u32, [u32; 3], [f32; 3])>,
     pub skin_made: Vec<V3>,
+    /// Shorts that hang on her like skin and can be slid down: which of the skin they are, and their way.
+    pub slides: Vec<(std::ops::Range<usize>, crate::slide::Slide)>,
+    /// Tops that can be pulled down: which of the points of the clothes and then of the skin, their drawables, and their way.
+    pub tops: Vec<(std::ops::Range<usize>, Vec<usize>, crate::slide::Slide)>,
+    /// By point of the skin: how far the press holds it further in than the near mesh has it ([`crate::atop`]).
+    pub skin_short: Vec<f32>,
     pub skin_hang: Hang,
     /// Of each mesh of the skin worked with: its point buffer, and which of the points above each of its points is.
     pub skins: Vec<(usize, Vec<u32>)>,
@@ -221,6 +229,8 @@ pub struct Fine {
     own: Vec<Own>,
     hard: Hard,
     hug: crate::hug::Hug,
+    /// Places along its straps ([`crate::atop`]).
+    straps_at: Vec<(u32, u32, f32)>,
 }
 
 impl Fine {
@@ -263,7 +273,7 @@ impl Fine {
         let even = Even::new(&made, tris, |v| stays.get(v).copied().unwrap_or(false));
         let straps = Straps::new(&made, tris, |v| stays.get(v).copied().unwrap_or(false));
         let area: f32 = tris.iter().map(|t| { let [a, b, c] = t.map(|v| made[v as usize]); (b - a).cross(c - a).norm() * 0.5e4 }).sum();
-        Fine { cords: Default::default(), open: None, most: SPOILT.max(SHARE * area), straps, even, iron: Iron::new(&made, tris, Some(skin)), firm: Firm::new(&made, tris, skin, stays).hide(lining.points()), lining, faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups, guard, hard: Default::default(), own: Vec::new(), hug: Default::default() }
+        Fine { straps_at: crate::atop::along(&made, tris), cords: Default::default(), open: None, most: SPOILT.max(SHARE * area), straps, even, iron: Iron::new(&made, tris, Some(skin)), firm: Firm::new(&made, tris, skin, stays).hide(lining.points()), lining, faces: shade::Faces::new(&made, tris), made, hang, of, tent, cups, guard, hard: Default::default(), own: Vec::new(), hug: Default::default() }
     }
 
     pub fn with_own(mut self, mut own: Vec<Own>, tris: &[[u32; 3]]) -> Fine {
@@ -433,7 +443,7 @@ pub struct Rider {
     look: bool,
     /// How far tight tops and the near meshes of such are brought out of the skin, as made.
     dress: Eased,
-    close: Vec<[Eased; 2]>,
+    close: Vec<[Eased; 3]>,
     /// Where `lift` and `pull` are on the way to.
     to: (Vec<V3>, Vec<V3>),
     /// The bones of the last pose, and how the cloth around each point of the answer is turned against how the game has it.
@@ -776,8 +786,11 @@ impl Rig {
 
     /// Lets go what hangs free, last of all: whatever is worked out before would hold it where it was.
     fn sway(&self, s: &Stand, held: &Held, (dt, fall, goes): (f32, f32, crate::world::Goes), swings: &mut Vec<Swing>, out: &mut [V3]) {
-        if self.sways.is_empty() { return }
-        swings.resize_with(self.sways.len(), Swing::default);
+        if self.sways.is_empty() && self.slides.is_empty() {
+            self.lower(s, out);
+            return
+        }
+        swings.resize_with(self.sways.len() + self.slides.len(), Swing::default);
         let mut by = vec![V3::ZERO; self.made.len() + self.skin_made.len()];
         self.sways.iter().zip(swings.iter_mut()).for_each(|(w, x)| x.go(w, &s.hang, &s.game, &held.moved, dt, goes, &mut by));
         out.iter_mut().zip(&by).for_each(|(o, b)| *o = *o + *b);
@@ -798,6 +811,19 @@ impl Rig {
             });
             w.lift(x, fall, dt, &self.made, &s.hang, &s.skin, coarse, near);
         }
+        // Shorts that are part of her skin go down the same way.
+        for ((r, slide), x) in self.slides.iter().zip(swings.iter_mut().skip(self.sways.len())) {
+            let u = x.slides(r.len(), dt);
+            if u <= 0.0 { continue }
+            let first = self.made.len() + r.start;
+            slide.set(u, &s.skin, &self.skin_made[r.clone()], |v| s.skin[r.start + v], &mut coarse[first..first + r.len()]);
+            let mut rest = &mut *near;
+            for f in &self.fine {
+                let (mine, more) = std::mem::take(&mut rest).split_at_mut(f.made.len());
+                rest = more;
+                if f.of.first().is_some_and(|o| (first..first + r.len()).contains(&(o.0[0] as usize))) { slide.set(u, &s.skin, &f.made, |v| on_bones(&s.m, &f.hang[v]), mine) }
+            }
+        }
         let mut by = vec![V3::ZERO; n];
         let hers: Vec<Option<Body>> = self.sways.iter().map(|w| w.clear(&s.hang, &s.bare, |v| self.made[v] + coarse[v], &mut by)).collect();
         coarse.iter_mut().zip(&by).for_each(|(o, b)| *o = *o + *b);
@@ -813,6 +839,35 @@ impl Rig {
         // Cloth that is simulated goes last: it starts from where all before has it at the top. The meshes seen from close by
         // lie on the same sheet, each point of theirs for itself.
         for (w, x) in self.sways.iter().zip(swings.iter_mut()) {
+            if let Some(skirt) = &w.skirt {
+                // While it is taken off it slides, and hangs from nothing.
+                if x.slid() > 0.0 { x.5 = Default::default(); continue }
+                let mine_in_order: Vec<usize> = skirt.points().collect();
+                let mine: std::collections::HashSet<usize> = mine_in_order.iter().copied().collect();
+                let mut from = n;
+                let near: Vec<(usize, usize)> = self.fine.iter().enumerate().filter_map(|(i, f)| {
+                    let at = from;
+                    from += f.made.len();
+                    f.of.first().is_some_and(|o| mine.contains(&(o.0[0] as usize))).then_some((i, at))
+                }).collect();
+                let meshes: Vec<&[V3]> = near.iter().map(|&(i, _)| self.fine[i].made.as_slice()).collect();
+                let legs = w.body.iter().filter_map(|v| s.bare.get(*v as usize).copied());
+                let fitted: Vec<Vec<V3>> = near.iter().map(|&(i, at)| { let f = &self.fine[i]; (0..f.made.len()).map(|v| on_bones(&s.m, &f.hang[v]).point(f.made[v] + out[at + v])).collect() }).collect();
+                let lies = skirt.go(&mut x.5, |v| s.hang[v].point(self.made[v] + out[v]), &meshes, &fitted, legs, dt, goes, fall);
+                for (k, lie) in lies.into_iter().enumerate() {
+                    for (v, to) in lie.into_iter().enumerate() {
+                        if k == 0 {
+                            let v = mine_in_order[v];
+                            if let Some(d) = crate::cloth::back(&s.hang[v], self.made[v], to) { out[v] = d }
+                        } else {
+                            let (i, at) = near[k - 1];
+                            let f = &self.fine[i];
+                            if let Some(d) = crate::cloth::back(&on_bones(&s.m, &f.hang[v]), f.made[v], to) { out[at + v] = d }
+                        }
+                    }
+                }
+                continue
+            }
             let Some(cloth) = &w.cloth else { continue };
             let mine_in_order: Vec<usize> = cloth.points().collect();
             let mine: std::collections::HashSet<usize> = mine_in_order.iter().copied().collect();
@@ -835,6 +890,51 @@ impl Rig {
                         let f = &self.fine[i];
                         if let Some(d) = crate::cloth::back(&on_bones(&s.m, &f.hang[v]), f.made[v], to) { out[at + v] = d }
                     }
+                }
+            }
+        }
+        self.lower(s, out);
+    }
+
+    /// A top that is pulled down lies where its way has it, whatever else was worked out for it.
+    fn lower(&self, s: &Stand, out: &mut [V3]) {
+        let amount = crate::lower::amount();
+        if amount == 0.0 { return }
+        let (u, n) = (crate::slide::unsmooth(amount), self.made.len());
+        // A top on the move wraps her as she is (its shape follows her breasts, not they it); hanging, it is as its way has it.
+        let share = (amount / 0.05).min(1.0) * (1.0 - crate::slide::hung(u));
+        let body: Vec<V3> = if share > 0.0 {
+            self.skins.iter().flat_map(|k| k.1.iter()).filter(|v| !self.tops.iter().any(|t| t.0.contains(&(n + **v as usize))))
+                .map(|v| {
+                    // (Her breasts' shape is in where the skin is now, not in the mesh as made.)
+                    let v = *v as usize;
+                    let pressed = s.skin[v].undo_way(s.bare[v] - s.skin[v].point(self.skin_made[v])).filter(|d| d.is_finite() && d.norm() < FAR).unwrap_or(V3::ZERO);
+                    self.skin_made[v] + pressed + out[n + v]
+                }).collect()
+        } else {
+            Vec::new()
+        };
+        let round = |made: &[V3], o: &[V3]| (share > 0.0 && !made.is_empty()).then(|| {
+            let z = made.iter().zip(o).map(|(p, o)| p.z + o.z);
+            Round::new(&body, z.clone().fold(f32::MAX, f32::min), z.fold(f32::MIN, f32::max))
+        });
+        for (r, drawables, way) in &self.tops {
+            if !crate::lower::takes(drawables) { continue }
+            let (coarse, mut rest) = out.split_at_mut(n + self.skin_made.len());
+            if r.start < n {
+                way.set(u, &s.skin, &self.made[r.clone()], |v| s.hang[r.start + v], &mut coarse[r.clone()]);
+                if let Some(round) = round(&self.made[r.clone()], &coarse[r.clone()]) { round.wrap(share, &self.made[r.clone()], &mut coarse[r.clone()]) }
+            } else {
+                let at = r.start - n;
+                way.set(u, &s.skin, &self.skin_made[at..at + r.len()], |v| s.skin[at + v], &mut coarse[r.clone()]);
+                if let Some(round) = round(&self.skin_made[at..at + r.len()], &coarse[r.clone()]) { round.wrap(share, &self.skin_made[at..at + r.len()], &mut coarse[r.clone()]) }
+            }
+            for f in &self.fine {
+                let (mine, more) = std::mem::take(&mut rest).split_at_mut(f.made.len());
+                rest = more;
+                if f.of.first().is_some_and(|o| r.contains(&(o.0[0] as usize))) {
+                    way.set(u, &s.skin, &f.made, |v| on_bones(&s.m, &f.hang[v]), mine);
+                    if let Some(round) = round(&f.made, mine) { round.wrap(share, &f.made, mine) }
                 }
             }
         }
@@ -989,7 +1089,8 @@ impl Rig {
         }
     }
 
-    /// Takes the sides of the clothes out of her arms.
+    /// Takes the sides of the clothes out of her arms, above her hips only: shorts went 9 cm out of shape with her hand
+    /// hanging beside them (user 2027-01-02).
     fn aside(&self, s: &Stand, out: &mut [V3]) {
         let mut from = 0;
         let coarse = std::iter::once((&self.made, &self.hang, self.made.len() + self.skin_made.len(), s.hang.as_slice()));
@@ -1002,13 +1103,14 @@ impl Rig {
                 // A skirt is not pushed by an arm at all: even 3 cm of it went along with her hand (user 2026-12-31). All of a
                 // skirt swings, the hand passes into it as in the game without the mod.
                 if !known.is_empty() && self.sways.iter().any(|s| s.all_swings(v as usize)) { continue }
+                if made[v as usize].z < ARMS_FROM { continue }
                 if let Some(d) = a(v as usize).undo_way(by).filter(|d| d.is_finite() && d.norm() < FAR) { out[v as usize] += d }
             }
         }
     }
 
     /// Adds the points of the near meshes to `out`, the way of all others as made.
-    fn near(&self, s: &Stand, on: &[Rule], (share, turn): (f32, Turn), (lift, pull): (&[V3], &[V3]), (now, dt, last, close): (bool, f32, &mut Vec<[Vec<V3>; 7]>, &mut Vec<[Eased; 2]>), drawn: &mut Vec<Drawn>, out: &mut Vec<V3>) {
+    fn near(&self, s: &Stand, on: &[Rule], (share, turn): (f32, Turn), (lift, pull): (&[V3], &[V3]), (now, dt, last, close): (bool, f32, &mut Vec<[Vec<V3>; 7]>, &mut Vec<[Eased; 3]>), drawn: &mut Vec<Drawn>, out: &mut Vec<V3>) {
         if self.fine.is_empty() {
             return;
         }
@@ -1028,7 +1130,8 @@ impl Rig {
         let worn: Vec<V3> = if self.fine.iter().any(|f| f.guard.is_some() || f.open.is_some()) {
             s.dressed.iter().copied().chain(s.hang.iter().zip(&self.made).zip(&*out).map(|((a, p), by)| a.point(*p + *by))).collect()
         } else { Vec::new() };
-        for (i, (((f, [last, to, taut, ironed, even, cleared, clear]), [close, hug]), drawn)) in self.fine.iter().zip(last).zip(close).zip(drawn).enumerate() {
+        let mut straps_at = Vec::new();
+        for (i, (((f, [last, to, taut, ironed, even, cleared, clear]), [close, hug, atop]), drawn)) in self.fine.iter().zip(last).zip(close).zip(drawn).enumerate() {
             let by = |all: &[V3]| f.of.iter().map(|v| at(all, *v)).collect::<Vec<V3>>();
             if f.tent.is_none() && f.open.is_none() && f.cups.is_none() && f.guard.is_none() && f.hug.is_empty() { let by = by(out); out.extend(by); continue }
             let a = bend(m, &f.hang);
@@ -1144,9 +1247,45 @@ impl Rig {
             f.lining.keep(&mut x, room);
             f.hard.keep(&mut x);
             if let (Some(c), Some(tent)) = (self.chest_at, &f.tent) { tent.pull(&m[c], on, &mut x) }
+            // Last: a suit pulled taut stays on her skin where its straps meet the cups.
+            if let (Some(tent), Some(cups)) = (&f.tent, f.cups.as_ref().or(f.guard.as_ref())) {
+                let points: Vec<usize> = (0..x.len()).filter(|&v| f.made[v].y < 0.0 && f.made[v].z > crate::atop::FROM && tent.is_stretched(v, on)).collect();
+                if !points.is_empty() {
+                    let by = atop.take(now, dt, || { let by = crate::atop::out(skin.get_or_insert_with(|| cups.skin(below)), (below, &self.skin_short), &f.made, &points, &x); self.undo(&a, &x, &x.iter().zip(by).map(|(x, by)| *x + by).collect::<Vec<_>>()) });
+                    x.iter_mut().zip(&by).zip(&a).filter(|x| *x.0.1 != V3::ZERO).for_each(|((x, by), a)| *x += a.way(*by));
+                }
+            }
             if let Some(c) = self.chest_at.filter(|_| hangs_free(f.cords.1, on)) { f.cords.0.pull(&m[c], &mut x, |v| s.bare[v]) }
+            // Last of all: the suit's straps and cup corners up and out, and her skin is told of them where they then are.
+            if let (Some(c), Some(tent)) = (self.chest_at, &f.tent) {
+                for v in 0..x.len().min(f.made.len()) {
+                    let by = crate::atop::lift(f.made[v]);
+                    if by != V3::ZERO && tent.is_stretched(v, on) { x[v] = x[v] + m[c].way(by) }
+                }
+            }
+            // And her straps onto her skin as it is drawn, every time, so that they go with her as she bounces.
+            if let (Some(tent), true) = (&f.tent, f.cups.is_some() || f.guard.is_some()) {
+                let points: Vec<usize> = (0..x.len().min(f.made.len())).filter(|&v| crate::atop::strap(f.made[v]) > 0.0 && tent.is_stretched(v, on)).collect();
+                if !points.is_empty() {
+                    let by = crate::drawn::lay(&f.made, &points, &x, &s.m);
+                    x.iter_mut().zip(by).for_each(|(x, by)| *x = *x + by);
+                }
+            }
+            let from = out.len();
             out.extend(x.iter().zip(&own).zip(&a).map(|((x, own), a)| a.undo_way(*x - *own).filter(|d| d.is_finite() && d.norm() < FAR).unwrap_or(V3::ZERO)));
+            if let Some(tent) = &f.tent {
+                // Told as places of her skin as made: as her skin next to them is turned and moved now. Her bones and the suit's
+                // are not the same, so as the suit is made says nothing about where on her it is drawn.
+                let mut told = std::collections::HashMap::<u32, Option<V3>>::new();
+                let mut on_her = |v: u32| *told.entry(v).or_insert_with(|| {
+                    let at = own[v as usize] + a[v as usize].way(out[from + v as usize]);
+                    let k = (0..s.bare.len()).min_by(|i, j| (s.bare[*i] - at).norm2().total_cmp(&(s.bare[*j] - at).norm2()))?;
+                    Some(s.skin[k].inverse()?.point(at))
+                });
+                straps_at.extend(f.straps_at.iter().filter(|s| tent.is_stretched(s.0 as usize, on)).filter_map(|&(a, b, t)| { let p = on_her(a)? * (1.0 - t) + on_her(b)? * t; Some([p.x, p.y, p.z]) }));
+            }
         }
+        crate::atop::say(straps_at);
     }
 
     /// The answer `held` taken along to another pose, in the space of the shape as made. `lift`: see there. `turn`: with a
@@ -1246,10 +1385,10 @@ mod tests {
         cloth.body_r = vec![0.002; 72];
         let skin = Body::new(36, &faces(0), &sheet(0.0));
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
-        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None,
+        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None, skin_short: Vec::new(),
             bones: (0..3).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
             skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![(8, (0..36).collect())], made: made.clone(), hang: (0..72).map(|v| on(1 + (v >= 36) as u16)).collect(),
-            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None, chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(),
+            ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36, 72], chest: None, chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(), slides: Vec::new(), tops: Vec::new(),
         };
         let held = rig.held(&mut Sheets::new(&cloth, &made), vec![V3::ZERO; 72], &[at(0.0), at(0.0), at(0.0)], &skin);
         let off = |pose: [f32; 3]| {
@@ -1307,9 +1446,9 @@ mod tests {
         let made = sheet(0.01);
         let cloth = Cloth::new(Mesh::new(36, &faces(0)), made.clone(), vec![0; 36], vec![1.0; 50]);
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
-        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None,
+        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None, skin_short: Vec::new(),
             bones: vec![Bone { undo: at(0.0).matrix(), made: at(0.0) }],
-            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None, chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(),
+            skin_made: sheet(0.0), skin_hang: vec![on(0); 36], skins: vec![], made, hang: vec![on(0); 36], ring: cloth.mesh.v_nbr.clone(), from: vec![0, 36], chest: None, chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(), slides: Vec::new(), tops: Vec::new(),
         };
         let answer = |by: f32| Arc::new(Held { moved: vec![v3(0.0, 0.0, by); 36], holds: vec![vec![]] });
         let (one, two, mut rider) = (answer(0.0), answer(0.01), Rider::default());
@@ -1330,9 +1469,9 @@ mod tests {
     fn trembling_tells_the_ribcage_from_the_other_bones() {
         let made: Vec<V3> = (0..80).map(|i| v3(0.0, -0.1, 0.15 + i as f32 * 0.002)).collect();
         let on = |b: u16| [(b, 1.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)];
-        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None,
+        let rig = Rig { wall: Default::default(), wall_made: Vec::new(), follow: Vec::new(), untie: None, skin_short: Vec::new(),
             bones: (0..2).map(|_| Bone { undo: at(0.0).matrix(), made: at(0.0) }).collect(),
-            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0), chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(),
+            skin_made: vec![], skin_hang: vec![], skins: vec![], made, hang: vec![on(1); 80], ring: Csr::default(), from: vec![0, 80], chest: Some(0), chest_at: None, tent: None, cords: Vec::new(), opens: Vec::new(), cups: Vec::new(), edges: Vec::new(), pieces: Vec::new(), fine: Vec::new(), arms: Default::default(), sides: Vec::new(), firm: Vec::new(), faces: Default::default(), hard: Default::default(), own: Vec::new(), sways: Vec::new(), slides: Vec::new(), tops: Vec::new(),
         };
         let still = vec![V3::ZERO; 80];
         let mut t = Trembling::default();
@@ -1342,4 +1481,104 @@ mod tests {
         let [half, worst] = typical(&all);
         assert!(half[0] < 0.01 && worst[0] < 0.01 && half[1] > 1.0 && (half[1] - half[2]).abs() < 1e-3 && worst[1] < 2.0, "{half:?} {worst:?}");
     }
+}
+
+/// Her trunk in level cuts: round each the outline a band stretched about it takes (the skin's convex hull), so that a top
+/// on the move wraps her breasts as they are.
+struct Round {
+    low: f32,
+    rows: Vec<Vec<[f32; 2]>>,
+}
+
+const ROW: f32 = 0.005;
+const SLAB: f32 = 0.006;
+/// Further from her middle than this is an arm.
+const TRUNK: f32 = 0.2;
+const THICK: f32 = 0.003;
+
+impl Round {
+    fn new(skin: &[V3], low: f32, high: f32) -> Self {
+        let low = low - 0.02;
+        let mut cuts: Vec<Vec<[f32; 2]>> = vec![Vec::new(); ((high + 0.02 - low) / ROW).max(0.0) as usize + 1];
+        for p in skin.iter().filter(|p| p.x.abs() < TRUNK) {
+            let from = ((p.z - SLAB - low) / ROW).ceil().max(0.0) as usize;
+            let to = ((p.z + SLAB - low) / ROW).floor();
+            if to >= 0.0 { for cut in cuts.iter_mut().take(to as usize + 1).skip(from) { cut.push([p.x, p.y]) } }
+        }
+        Self { low, rows: cuts.into_iter().map(hull).collect() }
+    }
+
+    /// Where the outline of the cut at this height is met going from its middle through `p`.
+    fn on(&self, p: V3) -> Option<V3> {
+        let hull = self.rows.get(((p.z - self.low) / ROW).round().max(0.0) as usize).filter(|h| h.len() > 2)?;
+        let (lo, hi) = hull.iter().fold((hull[0], hull[0]), |a, q| ([a.0[0].min(q[0]), a.0[1].min(q[1])], [a.1[0].max(q[0]), a.1[1].max(q[1])]));
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let d = [p.x - c[0], p.y - c[1]];
+        let len = d[0].hypot(d[1]);
+        if len < 1e-4 { return None }
+        let d = [d[0] / len, d[1] / len];
+        (0..hull.len()).find_map(|i| {
+            let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
+            let (e, f) = ([b[0] - a[0], b[1] - a[1]], [a[0] - c[0], a[1] - c[1]]);
+            let turn = d[0] * e[1] - d[1] * e[0];
+            if turn.abs() < 1e-9 { return None }
+            let (t, s) = ((f[0] * e[1] - f[1] * e[0]) / turn, (f[0] * d[1] - f[1] * d[0]) / turn);
+            (t > 0.0 && (-1e-3..=1.001).contains(&s)).then(|| v3(c[0] + d[0] * (t + THICK), c[1] + d[1] * (t + THICK), p.z))
+        })
+    }
+
+    /// `share` of the way from where `out` has each point to lying round her.
+    fn wrap(&self, share: f32, made: &[V3], out: &mut [V3]) {
+        // The front only: at the back and sides the hull takes in her arms, which pulled the band's edge to them.
+        const SIDE: f32 = 0.05;
+/// The cloth over a breast, metres from her middle, and the height it is averaged over.
+const CUP: (f32, f32) = (0.06, 0.09);
+const BAND: f32 = 0.01;
+/// How much of the sides' move the middle takes.
+const SPAN: f32 = 0.7;
+        let (lo, hi) = made.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.y), a.1.max(p.y)));
+        let middle = (lo + hi) / 2.0;
+        let mut by: Vec<V3> = made.iter().zip(out.iter()).map(|(p, o)| {
+            let front = ((middle - p.y) / SIDE).clamp(0.0, 1.0);
+            if front > 0.0 && let Some(to) = self.on(*p + *o) { (to - (*p + *o)) * (share * front) } else { v3(0.0, 0.0, 0.0) }
+        }).collect();
+        // Between her breasts it spans: the middle moves as the cloth beside it at its height does, or it is pulled back
+        // to her ribs while the sides stay on her breasts.
+        let row = |z: f32| (z / BAND).floor() as i32;
+        let mut cups = std::collections::HashMap::<i32, (f32, f32)>::new();
+        for ((p, b), o) in made.iter().zip(&by).zip(out.iter()) {
+            if p.y < middle && (CUP.0..CUP.1).contains(&p.x.abs()) {
+                let c = cups.entry(row(p.z)).or_default();
+                *c = (c.0 + b.y, c.1 + 1.0);
+            }
+        }
+        for ((p, b), o) in made.iter().zip(&mut by).zip(out.iter()) {
+            if p.y >= middle || p.x.abs() >= CUP.1 { continue }
+            let (sum, n) = (-1..=1).filter_map(|d| cups.get(&(row(p.z) + d))).fold((0.0, 0.0), |a, c| (a.0 + c.0, a.1 + c.1));
+            if n == 0.0 { continue }
+            let near = ((CUP.1 - p.x.abs()) / (CUP.1 - CUP.0)).clamp(0.0, 1.0);
+            let near = near * ((middle - p.y) / SIDE).clamp(0.0, 1.0);
+            b.x *= 1.0 - near;
+            b.y += (sum / n * SPAN - b.y) * near;
+        }
+        for (o, b) in out.iter_mut().zip(by) { *o = *o + b }
+    }
+}
+
+/// The convex hull of points of a plane, round one way.
+fn hull(mut p: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    if p.len() < 3 { return p }
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    for half in [false, true] {
+        let from = out.len();
+        let points: Box<dyn Iterator<Item = &[f32; 2]>> = if half { Box::new(p.iter().rev()) } else { Box::new(p.iter()) };
+        for &q in points {
+            while out.len() >= from + 2 && cross(out[out.len() - 2], out[out.len() - 1], q) <= 0.0 { out.pop(); }
+            out.push(q);
+        }
+        out.pop();
+    }
+    out
 }

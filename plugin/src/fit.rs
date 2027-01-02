@@ -30,11 +30,13 @@ pub struct Tune {
     pub long: f32,
     /// How high the skin stands beside the cloth. Only vi_body uses it.
     pub bulge: f32,
+    /// How far the sides are pushed together, 0 as made. Counts in every size. Not in [`Tune::parts`]: it goes on its own.
+    pub push: f32,
 }
 
 impl Default for Tune {
     fn default() -> Self {
-        Self { neck: 1.0, hem: 1.0, cups: 1.0, close: 1.0, front: 1.0, loose: 0.0, long: 0.0, bulge: 1.0 }
+        Self { neck: 1.0, hem: 1.0, cups: 1.0, close: 1.0, front: 1.0, loose: 0.0, long: 0.0, bulge: 1.0, push: 0.0 }
     }
 }
 
@@ -44,7 +46,7 @@ impl Tune {
 
     /// Does it change a top that is as made?
     pub fn loosens(self) -> bool {
-        self.loose > 0.0 || self.long > 0.0
+        self.loose > 0.0 || self.long > 0.0 || self.push > 0.0
     }
 
     /// The most of each part, in the order of the fields.
@@ -56,7 +58,7 @@ impl Tune {
 
     pub fn of(x: [f32; 8]) -> Self {
         let [neck, hem, cups, close, front, loose, long, bulge] = std::array::from_fn(|k| x[k].clamp(0.0, Self::LIMITS[k]));
-        Self { neck, hem, cups, close, front, loose, long, bulge }
+        Self { neck, hem, cups, close, front, loose, long, bulge, push: 0.0 }
     }
 
     /// Eight percentages in one number, as vi_body hands them to ogc-cloth.
@@ -237,6 +239,24 @@ fn drawn_in(turn: f32) -> f32 {
     (std::f32::consts::PI * ((turn - BREAST) / wide).clamp(0.0, 1.0)).sin() * wide / BREAST
 }
 
+/// How far in the outer side of a breast goes for one unit of [`Tune::push`].
+const PUSH: f32 = 0.022;
+
+/// Her sides at the breasts pushed together: what is there, cloth or skin, goes towards the middle, the most at the outer
+/// sides, and a little forward, for it has to go somewhere. The middle, her arms and all above and below stay.
+pub fn pushed(p: V, push: f32) -> V {
+    if push <= 0.0 {
+        return p;
+    }
+    let x = p[0].abs();
+    let side = ease((x - 0.02) / 0.09) * (1.0 - ease((x - 0.17) / 0.06));
+    let high = 1.0 - ease(((p[2] - MIDDLE).abs() - 0.04) / 0.07);
+    let front = ease((LINE - p[1] + 0.02) / 0.06);
+    let by = PUSH * push.min(Tune::MOST) * side * high * front;
+    let forward = 0.4 * by * (1.0 - ease((x - 0.08) / 0.07));
+    [p[0] - by.copysign(p[0]), p[1] - forward, p[2]]
+}
+
 fn polar(p: V) -> (f32, f32) {
     let y = LINE - p[1];
     (p[0].atan2(y), p[0].hypot(y))
@@ -279,6 +299,8 @@ pub struct Fit {
     loose: f32,
     long: f32,
     ends_at: f32,
+    /// [`Tune::push`].
+    pub push: f32,
 }
 
 /// Two cups with only a string between them get so much smaller in the smallest size, all over and in their own shape, and
@@ -452,13 +474,13 @@ impl Fit {
         let (loose, long) = (tune.loose, tune.long);
         let ends_at = if tune.loosens() { hem(points, faces) } else { 0.0 };
         if size > 1.0 - 1e-3 {
-            return if tune.loosens() { Fit { loose, long, ends_at, ..Default::default() } } else { Fit::default() };
+            return if tune.loosens() { Fit { loose, long, ends_at, push: tune.push, ..Default::default() } } else { Fit::default() };
         }
         let over = Over::new(points, faces);
         let (lower, upper) = over.0.split_at(Over::MID);
         let (above, held) = Over::reach(upper.iter());
         if above <= 0.0 {
-            return if tune.loosens() { Fit { loose, long, ends_at, ..Default::default() } } else { Fit::default() };
+            return if tune.loosens() { Fit { loose, long, ends_at, push: tune.push, ..Default::default() } } else { Fit::default() };
         }
         let edge = MIDDLE + above;
         // Up there is a neckline, and shoulders that hold it.
@@ -545,12 +567,12 @@ impl Fit {
         let shrink = if tune.cups == 1.0 || shrink == 0.0 { shrink } else { (shrink * tune.cups.min(1.0) + past * SHRINK).clamp(0.001, shrink.max(0.92)) };
         let close = if tune.close == 1.0 { close } else { (close * tune.close).min(0.95) };
         let snug = if tune.close == 1.0 { snug } else { (snug * tune.close).min(1.0) };
-        Fit { shrink, cups, half, comes: if shrink > 0.0 { share } else { 0.0 }, snug, hem: at, lifts, lifts_front, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow, close: close * share, taper, bib, free: !more, loose, long, ends_at }
+        Fit { shrink, cups, half, comes: if shrink > 0.0 { share } else { 0.0 }, snug, hem: at, lifts, lifts_front, edge, down: down * share, low: if lifts > 0.0 { at } else { from }, up: up * share, narrow, close: close * share, taper, bib, free: !more, loose, long, ends_at, push: tune.push }
     }
 
     pub fn moved(&self, p: V) -> V {
         let q = if self.shrink == 0.0 { self.sized(p) } else { self.strung(p) };
-        self.eased(p, q)
+        pushed(self.eased(p, q), self.push)
     }
 
     /// Oversized: what came to `q` from `p` stands further off her and hangs lower. Her shoulders and sleeves stay.
@@ -941,7 +963,7 @@ mod tests {
     fn the_usual_tune_changes_nothing_and_travels_in_one_number() {
         let (p, f) = top(0.205, 0.365, true);
         assert_eq!(Fit::new(&p, &f, 0.5), Fit::new(&p, &f, Cut { size: 0.5, tune: Tune::unpack(Tune::default().pack()) }));
-        let tune = Tune { neck: 0.0, hem: 2.0, cups: 0.35, close: 1.5, front: 0.5, loose: 0.4, long: 1.0, bulge: 1.2 };
+        let tune = Tune { neck: 0.0, hem: 2.0, cups: 0.35, close: 1.5, front: 0.5, loose: 0.4, long: 1.0, bulge: 1.2, push: 0.0 };
         assert_eq!(Tune::unpack(tune.pack()), tune);
     }
 
@@ -975,5 +997,20 @@ mod tests {
         assert!(more.down >= usual.down && more.up >= usual.up && more.narrow >= usual.narrow && more.close >= usual.close);
         let less = with(Tune { neck: 0.5, ..Default::default() });
         assert_eq!((less.down, less.up), (usual.down * 0.5, usual.up));
+    }
+
+    #[test]
+    fn sides_are_pushed_together_and_nothing_else_moves() {
+        let at = |x: f32, z: f32| pushed([x, -0.12, z], 2.0);
+        assert!(at(0.12, MIDDLE)[0] < 0.08 && at(-0.12, MIDDLE)[0] > -0.08, "{:?}", at(0.12, MIDDLE));
+        for p in [[0.0, -0.12, MIDDLE], [0.3, -0.05, MIDDLE], [0.12, -0.12, 0.45], [0.12, -0.12, 0.05], [0.12, 0.1, MIDDLE]] {
+            assert!((0..3).all(|k| (pushed(p, 2.0)[k] - p[k]).abs() < 1e-6), "{p:?} {:?}", pushed(p, 2.0));
+        }
+        // Nothing passes anything: no fold.
+        for i in 0..260 {
+            assert!(at((i + 1) as f32 * 1e-3, MIDDLE)[0] > at(i as f32 * 1e-3, MIDDLE)[0], "{i}");
+        }
+        assert_eq!(pushed([0.1, -0.1, MIDDLE], 0.0), [0.1, -0.1, MIDDLE]);
+        assert!(Tune { push: 1.0, ..Default::default() }.loosens());
     }
 }

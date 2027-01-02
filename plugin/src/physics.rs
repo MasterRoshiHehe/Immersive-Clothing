@@ -33,6 +33,8 @@ fn set(k: &mut Kind, word: &str) -> Result<(), String> {
         "short" => k.short = v.clamp(0.0, 0.4),
         "lifts" => k.lifts = v != 0.0,
         "off" => k.off = v != 0.0,
+        "legs" => k.legs = v != 0.0,
+        "sheet" => k.sheet = v != 0.0,
         _ => return Err(wrong()),
     }
     Ok(())
@@ -68,6 +70,17 @@ impl Table {
             _ => Err(format!("{:?} is not understood", l.trim())),
         }
     }
+}
+
+/// Which bottom lies over which, by what its garment is called: shorts over pants over tights over underwear, the order
+/// the mod takes them off in.
+pub fn layer(size: [usize; 2]) -> u8 {
+    if TABLE.read().ok().is_some_and(|t| t.is_none()) { take(""); }
+    TABLE.read().ok().and_then(|t| t.as_ref().and_then(|t| t.wears.iter().find(|w| w.1 == size).map(|w| layer_of(&w.0)))).unwrap_or(2)
+}
+
+fn layer_of(name: &str) -> u8 {
+    if name.contains("undies") { 0 } else if name.contains("basebottoms") { 1 } else if name.contains("shorts") { 3 } else { 2 }
 }
 
 /// Reads the table again, with `more` lines. What there is to say about it.

@@ -61,9 +61,9 @@ const LINING: f32 = 0.018;
 /// Her skin under the stuck rows stays this far inside the sheet's faces, not only its points.
 const COVER: f32 = 0.008;
 /// Her body, seen round her upright middle line: so many directions, so high a slice.
-const AROUND: usize = 48;
-const SLICE: f32 = 0.025;
-const SLICES: usize = 80;
+pub(crate) const AROUND: usize = 48;
+pub(crate) const SLICE: f32 = 0.025;
+pub(crate) const SLICES: usize = 80;
 const COLS: usize = 48;
 const ROWS: usize = 32;
 
@@ -111,21 +111,21 @@ pub struct State {
 }
 
 /// Her as the sheet meets it: by slice, its middle and how far out she is in each direction.
-struct Hers {
-    low: f32,
-    centre: Vec<V3>,
-    out: Vec<f32>,
+pub(crate) struct Hers {
+    pub(crate) low: f32,
+    pub(crate) centre: Vec<V3>,
+    pub(crate) out: Vec<f32>,
     /// The same without what the slices above and below add.
     close: Vec<f32>,
     skin: Vec<V3>,
 }
 
 impl Hers {
-    fn slice(&self, z: f32) -> usize {
+    pub(crate) fn slice(&self, z: f32) -> usize {
         (((z - self.low) / SLICE) as isize).clamp(0, SLICES as isize - 1) as usize
     }
 
-    fn of(skin: impl Iterator<Item = V3> + Clone, mid: V3) -> Hers {
+    pub(crate) fn of(skin: impl Iterator<Item = V3> + Clone, mid: V3) -> Hers {
         let low = mid.z - SLICE * SLICES as f32 * 0.75;
         let mut h = Hers { low, centre: Vec::new(), out: vec![0.0; AROUND * SLICES], close: Vec::new(), skin: skin.clone().collect() };
         let skin = skin.filter(|p| p.z >= low && p.z < low + SLICE * SLICES as f32);
@@ -650,13 +650,13 @@ fn turned(axis: V3, p: V3) -> f32 {
     ((p.y - axis.y).atan2(p.x - axis.x) / std::f32::consts::TAU + 0.5) * COLS as f32
 }
 
-fn flat(d: V3) -> f32 { d.x.hypot(d.y) }
+pub(crate) fn flat(d: V3) -> f32 { d.x.hypot(d.y) }
 
-fn direction(d: V3) -> usize {
+pub(crate) fn direction(d: V3) -> usize {
     (((d.y.atan2(d.x) / std::f32::consts::TAU + 0.5) * AROUND as f32) as usize).min(AROUND - 1)
 }
 
-fn middle(p: impl Iterator<Item = V3>) -> V3 {
+pub(crate) fn middle(p: impl Iterator<Item = V3>) -> V3 {
     let (mut all, mut n) = (V3::ZERO, 0.0);
     p.for_each(|p| { all = all + p; n += 1.0 });
     all * (1.0 / f32::max(n, 1.0))

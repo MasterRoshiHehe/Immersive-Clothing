@@ -706,6 +706,13 @@ fn main() {
                 free = start + took * (1.0 + rest_share);
             }
             while waits.first().is_some_and(|w| w.0 <= t) { shown = Some(waits.remove(0).1); }
+            // SLIDEAT=s: a mod takes the shorts down from that second on, along Immersive Undress's skirt curve at RATE.
+            if let Ok(t0) = std::env::var("SLIDEAT").map(|v| v.parse::<f32>().unwrap()) {
+                let x = (t - t0) * var("RATE", 0.7);
+                let c = [(0.5, 0.0), (0.7, 0.12), (0.83, 0.23), (0.96, 0.35), (1.1, 0.6), (1.2, 0.85), (1.34f32, 1.0f32)];
+                let u = match c.iter().position(|p| x < p.0) { Some(0) => 0.0, Some(i) => c[i - 1].1 + (c[i].1 - c[i - 1].1) * (x - c[i - 1].0) / (c[i].0 - c[i - 1].0), None => 1.0 };
+                ogc_cloth::slide::ogc_cloth_slide(u);
+            }
             if f < from { continue; }
             // The bones are drawn `LATE` frames after the ones a script can read.
             let pose = real(when(f + var("LATE", 0.0) as i32));

@@ -130,7 +130,7 @@ pub fn model(at: usize, level: usize) -> Option<Model> {
     let geometries = (0..n as usize).map(|i| geometry(pointer(list + 8 * i)?)).collect::<Option<Vec<_>>>()?;
     let n = read::<u16>(at + 0x14)?;
     let bones = match pointer(at + 0x28) {
-        Some(list) if (1..=1024).contains(&n) => (0..n as usize).map(|i| read(list + 4 * i)).collect::<Option<Vec<u32>>>()?,
+        Some(list) if (1..=1024).contains(&n) => bytes(list, 4 * usize::from(n))?.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
         _ => Vec::new(),
     };
     Some(Model { at, level, bones, geometries })

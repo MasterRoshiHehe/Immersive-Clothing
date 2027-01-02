@@ -61,17 +61,29 @@ pub struct Ready {
     /// The lids of short tops, not to be drawn.
     pub lids: Vec<(crate::garment::Geometry, crate::lid::Words)>,
     /// The whole skirt and the fan that closes it, for `hide`.
-    pub skirt: [Vec<(crate::garment::Geometry, crate::lid::Words)>; 2],
+    pub skirt: crate::hide::Faces,
     /// The knot of a string bikini top, for `drop`, and whether there is one.
     pub knot: (Vec<(crate::garment::Geometry, crate::lid::Words)>, bool),
-    /// The meshes of a string top, for `recall`.
-    pub tops: Vec<usize>,
+    /// The meshes of what she wears over her chest, for `recall`.
+    pub tops: Vec<crate::recall::Chest>,
     /// What is left out of her upper skin, and the regions of the lower one the game left out then.
     pub seam: Vec<(crate::garment::Geometry, crate::lid::Words)>,
     pub gone: Option<crate::garment::Regions>,
     pub said: Vec<String>,
     /// Her skin meshes, when this was made before vi_body had said how it presses any of them, see `late`.
     pub bare: Vec<usize>,
+}
+
+/// The garments over her chest. Not those with points that the game moves by itself and we take from it: these would stay
+/// behind till the solver is there.
+fn over_chest(worn: &crate::wear::Worn) -> Vec<crate::recall::Chest> {
+    let strings = crate::drop::tops(worn);
+    let over = worn.cloth.iter().chain(&worn.skin).filter(|s| !s.trunk && !s.hers && (s.cups || s.chest || s.across.is_some()) && s.parts.iter().all(|p| p.taken.is_none()));
+    over.flat_map(|s| {
+        let garment = crate::recall::number(s.parts.first().into_iter().flat_map(|p| p.as_was()));
+        let string = s.parts.iter().any(|p| strings.contains(&p.at.points));
+        s.parts.iter().map(move |p| crate::recall::Chest { points: p.at.points, garment, drawables: s.drawables.clone(), string })
+    }).collect()
 }
 
 /// Whether vi_body now says it presses one of the skin meshes an outfit was made without a press for. It takes about a
@@ -241,7 +253,8 @@ fn poses(all: &[u8], from: &[Source]) -> Option<Vec<Trs>> {
         .collect()
 }
 
-fn set_up(worn: &[Piece], skeleton: Skeleton, patient: bool) -> (Result<Read, String>, Vec<String>) {
+/// `over`: nobody waits for it any more, she wears something else.
+fn set_up(worn: &[Piece], skeleton: Skeleton, patient: bool, over: &AtomicBool) -> (Result<Read, String>, Vec<String>) {
     let mut said = Vec::new();
     let made = || {
         let own = records(skeleton.data, None).ok_or("the person's bones as made cannot be read")?;
@@ -252,7 +265,10 @@ fn set_up(worn: &[Piece], skeleton: Skeleton, patient: bool) -> (Result<Read, St
         if off > 0.01 {
             return Err("the person's bones are not laid out as expected".to_owned());
         }
-        let mut worn = read_worn(&find(worn), &rest.0);
+        let found = find(worn);
+        if over.load(Relaxed) { return Err("she wears something else by now".into()) }
+        let mut worn = read_worn(&found, &rest.0);
+        if over.load(Relaxed) { return Err("she wears something else by now".into()) }
         if patient && worn.soon { return Err("its front is still moved by the game".into()) }
         let press = worn.press();
         said.extend(worn.said.iter().cloned());
@@ -291,6 +307,8 @@ impl Engine {
         let s = shared.clone();
         std::thread::spawn(move || {
             crate::calm();
+            #[cfg(windows)]
+            crate::recall::learn(&worn);
             guarded(&s, || pool.install(|| work(&s, person, &worn, skeleton, patient)));
         });
         Engine(shared)
@@ -337,15 +355,26 @@ impl Engine {
 
 fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, patient: bool) {
     let clock = Instant::now();
-    let (made, mut said) = set_up(worn, skeleton, patient);
-    let (mut sizes, mut tunes) = (Vec::new(), Vec::new());
-    let made = made.and_then(|read| {
-        (sizes, tunes) = (size::all(&read.worn), size::tunes(&read.worn));
+    let (made, mut said) = set_up(worn, skeleton, patient, &s.stop);
+    let shape = |read: &Read| -> Result<_, String> {
+        let (sizes, tunes) = (size::all(&read.worn), size::tunes(&read.worn));
         // A shape that cannot be made in this size is taken as it is.
         let (scene, set) = read.set(&sizes, None).or_else(|e| if sizes.iter().any(|s| *s != 1.0) { read.set(&vec![1.0; sizes.len()], None) } else { Err(e) })?;
-        Ok((read, scene, set))
+        Ok(((scene, set), (sizes, tunes)))
+    };
+    // What needs only what was read is found meanwhile.
+    let about = |read: &Read| {
+        let gone = crate::garment::left_out(person, crate::garment::LOWERS);
+        let (seam, what) = crate::seam::all(&read.worn, gone);
+        let (lids, (skirt, (knot, tops))) = rayon::join(|| crate::lid::all(&read.worn), || rayon::join(|| crate::hide::of(&read.worn), || rayon::join(|| (crate::drop::of(&read.worn), crate::drop::has(&read.worn)), || over_chest(&read.worn))));
+        (gone, seam, what, lids, skirt, knot, tops)
+    };
+    let made = made.and_then(|read| {
+        let (set, about) = rayon::join(|| shape(&read), || about(&read));
+        let ((scene, set), (sizes, tunes)) = set?;
+        Ok((read, scene, set, sizes, tunes, about))
     });
-    let (read, mut scene, set) = match made {
+    let (read, mut scene, set, mut sizes, mut tunes, (gone, seam, what, lids, skirt, knot, tops)) = match made {
         Ok(m) => m,
         Err(why) => {
             said.push(why);
@@ -354,14 +383,12 @@ fn work(s: &Arc<Shared>, person: usize, worn: &[Piece], skeleton: Skeleton, pati
         }
     };
     said.append(&mut scene.said);
-    let gone = crate::garment::left_out(person, crate::garment::LOWERS);
-    let (seam, what) = crate::seam::all(&read.worn, gone);
     said.extend(what);
     said.push(format!("set up in {:.0} ms", clock.elapsed().as_secs_f32() * 1e3));
     let skins: Vec<usize> = read.worn.skin.iter().flat_map(|s| s.parts.iter().take(s.main).map(|p| p.at.points)).collect();
     let bare = if read.press.by.is_empty() || !skins.contains(&read.press.points) { skins } else { Vec::new() };
     s.desk().ready = Some(Ok(Ready {
-        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids: crate::lid::all(&read.worn), skirt: crate::hide::of(&read.worn), knot: (crate::drop::of(&read.worn), crate::drop::has(&read.worn)), tops: crate::drop::tops(&read.worn), seam, gone, said, bare,
+        names: scene.names.clone(), made: read.rest.0.clone(), parts: set.targets.iter().map(|t| (t.part.clone(), t.flat())).collect(), lids, skirt, knot, tops, seam, gone, said, bare,
     }));
     let (names, meshes): (Vec<u32>, Vec<usize>) = (scene.names.clone(), set.targets.iter().map(|t| t.part.at.points).collect());
     let mut set = Arc::new(set);

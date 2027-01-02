@@ -128,6 +128,9 @@ pub fn pose(log: &str, file: &str, n: usize) -> Vec<Trs> {
     let find = |at: usize| { let mut o = 0; loop { let (a, l) = (word(o), word(o + 8)); if a <= at && at < a + l { return o + 16 + at - a } o += 16 + l } };
     let o = find(sk);
     let slots = u32::from_le_bytes(b[o + 0x1D8..o + 0x1DC].try_into().unwrap()) as usize;
+    // A mark whose game numbered the bones anew may not have the old places: bind pose then.
+    let mut there = 0; let mut saved = false; while there < b.len() { let (a, l) = (word(there), word(there + 8)); saved |= a <= word(o) && word(o) < a + l; there += 16 + l }
+    if !saved { eprintln!("POSE not saved in {file}"); return vec![Trs { q: [0.0, 0.0, 0.0, 1.0], t: ogc::math::V3::ZERO, s: ogc::math::v3(1.0, 1.0, 1.0) }; n] }
     let places = &b[find(word(o)) + (slots + 1) * 0x30..];
     (0..n).map(|i| Skeleton::one(places, i).unwrap_or(Trs { q: [0.0, 0.0, 0.0, 1.0], t: ogc::math::V3::ZERO, s: ogc::math::v3(1.0, 1.0, 1.0) })).collect()
 }

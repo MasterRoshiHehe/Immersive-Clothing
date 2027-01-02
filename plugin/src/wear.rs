@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ogc::math::{V3, v3};
+use rayon::prelude::*;
 
 use crate::bones::{Made, joaat, records};
 use crate::garment::{BOX, BOX_WORDS, Geometry, HEADER, Model, POSITION, Packing, Piece, drawables};
@@ -29,6 +30,7 @@ const HANDS: usize = 100;
 /// Room added to the box of a mesh. No point is moved further than `scene::MOST`.
 const MARGIN: f32 = 0.16;
 const LIFTED: f32 = 0.6;
+const DOWN: f32 = 1.2;
 /// Whether that is done at all.
 pub static WIDE: AtomicBool = AtomicBool::new(true);
 
@@ -57,6 +59,8 @@ pub struct Part {
     /// The stream of the bone numbers where we take points from the game's sheet: where it is, as it was, and without the names
     /// of the sheet's corners for those points.
     pub taken: Option<(usize, Vec<u8>, Vec<u8>)>,
+    /// `taken` only while a pair of shorts is on its way down or up: worn, they are as the game has them.
+    pub while_slid: bool,
 }
 
 /// A garment that lies on the breasts is held by the game's own sheet to where they would be without us: points higher up than
@@ -112,7 +116,7 @@ pub struct Shape {
 impl Shape {
     /// Whether it counts as skin and is moved all the same.
     pub fn moves(&self) -> bool {
-        self.cups || self.across.is_some()
+        self.cups || self.across.is_some() || crate::sway::kind(self).is_some_and(|k| k.legs)
     }
 }
 
@@ -231,9 +235,9 @@ impl Part {
     }
 
     /// For what goes further than a contact ever moves it.
-    fn more_room(&mut self) {
+    fn more_room(&mut self, by: f32) {
         if WIDE.load(Relaxed) {
-            self.packing = self.packing.wider(LIFTED);
+            self.packing = self.packing.wider(by);
             self.header[0] = self.packing.header(self.header[1]);
         }
     }
@@ -250,7 +254,7 @@ impl Part {
             _ => vec![false; g.count],
         };
         let at = own.iter().map(|q| { let p = its.unpack(*q); v3(p[0] as f32, p[1] as f32, p[2] as f32) }).collect();
-        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0, hung: Vec::new(), look: Look::read(g, all), taken: None }, at))
+        (own.len() == g.count).then_some((Part { at: g.clone(), level, packing, header: [packing.header(old), old], own, loose, far: level > 0, hung: Vec::new(), look: Look::read(g, all), taken: None, while_slid: false }, at))
     }
 }
 
@@ -422,8 +426,8 @@ pub struct Found {
 }
 
 pub fn find(pieces: &[Piece]) -> Vec<Found> {
-    let mut out: Vec<Found> = Vec::new();
-    for (i, piece) in pieces.iter().enumerate() {
+    let each: Vec<Vec<Found>> = pieces.par_iter().enumerate().map(|(i, piece)| {
+        let mut out: Vec<Found> = Vec::new();
         for (w, &word) in piece.words.iter().enumerate() {
             for (_, at, models) in drawables(word) {
                 if !out.iter().any(|f| f.at == at) {
@@ -431,6 +435,12 @@ pub fn find(pieces: &[Piece]) -> Vec<Found> {
                 }
             }
         }
+        out
+    }).collect();
+    // What two pieces lead to belongs to the first.
+    let mut out: Vec<Found> = Vec::new();
+    for f in each.into_iter().flatten() {
+        if !out.iter().any(|o| o.at == f.at) { out.push(f) }
     }
     out
 }
@@ -460,6 +470,41 @@ fn over(p: &V3) -> bool {
     p.y < -0.06 && p.x.abs() < 0.15 && (0.15..0.3).contains(&p.z)
 }
 
+/// How far off her skin the way out of tights is looked for.
+const TIGHTS: f32 = 0.05;
+
+/// Fishnets are made of two faces in every place, back to back, so that the net is seen from both sides. Which way is out could not
+/// be told on them, and shorts over them were pulled into her. Only the faces that look away from her own skin count. What is
+/// moved itself stays as it is.
+fn one_sided(worn: &mut Worn) {
+    let (mut made, mut tris) = (Vec::new(), Vec::new());
+    for s in worn.skin.iter().chain(&worn.body).filter(|s| s.trunk || s.lower) {
+        let from = made.len() as u32;
+        made.extend(&s.made);
+        tris.extend(s.tris.iter().map(|t| t.map(|v| v + from)));
+    }
+    if tris.is_empty() { return }
+    let her = ogc::contact::Body::new(made.len(), &tris, &made);
+    for s in worn.skin.iter_mut().filter(|s| !s.hers && !s.trunk && !s.moves()) {
+        outside(&s.made, &mut s.tris, &her);
+        if let Some(n) = &mut s.near { outside(&n.made, &mut n.tris, &her) }
+    }
+}
+
+/// Of two faces back to back leaves out the one that looks at her.
+fn outside(made: &[V3], tris: &mut Vec<[u32; 3]>, her: &ogc::contact::Body) {
+    // Points of the same place are one. Turned so that the smallest comes first, a face and its back differ in the other two.
+    let key = |v: u32| { let p = made[v as usize]; [p.x, p.y, p.z].map(|c| (c * 2e4).round() as i32) };
+    let turned = |t: &[u32; 3]| { let k = t.map(key); let i = (0..3).min_by_key(|i| k[*i]).unwrap(); [k[i], k[(i + 1) % 3], k[(i + 2) % 3]] };
+    let all: std::collections::HashSet<_> = tris.iter().map(turned).collect();
+    tris.retain(|t| {
+        let [a, b, c] = turned(t);
+        if a == b || b == c || !all.contains(&[a, c, b]) { return true }
+        let [a, b, c] = t.map(|v| made[v as usize]);
+        her.nearest((a + b + c) / 3.0, TIGHTS).is_none_or(|(_, n, _)| (b - a).cross(c - a).dot(n) > 0.0)
+    });
+}
+
 /// `on_person`: the bones of the person's own skeleton. Of each piece the middle drawable is the one worked with: the near
 /// one has two to three times the points for the same shape. The others follow it.
 ///
@@ -468,9 +513,11 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
     let body: Vec<u32> = BODY.iter().map(|n| joaat(&format!("BM_{n}"))).collect();
     let bra = bra();
     let mut out = Worn::default();
+    let read: Vec<Option<Shape>> = found.par_iter().map(|f| Shape::read(&f.models)).collect();
+    let mut read = read.into_iter();
     for group in found.chunk_by(|a, b| a.piece == b.piece) {
         let i = group[0].piece;
-        let mut shapes: Vec<(&Found, Shape)> = group.iter().filter_map(|f| match Shape::read(&f.models) {
+        let mut shapes: Vec<(&Found, Shape)> = group.iter().zip(read.by_ref()).filter_map(|(f, shape)| match shape {
             Some(s) => Some((f, s)),
             None => { out.said.push(format!("piece {i} at {:#x}: a mesh of another kind, left alone", f.at)); None }
         }).collect();
@@ -522,7 +569,12 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         // What swings here does not also hang on the sheet.
         let kind = crate::sway::kind(&shape);
         let swings = kind.is_some();
-        if kind.is_some_and(|k| k.lifts || k.off) { shape.parts.iter_mut().for_each(Part::more_room) }
+        // Shorts travel from her hips to her ankles, further than any skirt.
+        if kind.is_some_and(|k| k.lifts || k.off || k.legs) {
+            let by = if kind.is_some_and(|k| k.legs) { DOWN } else { LIFTED };
+            shape.parts.iter_mut().for_each(|p| p.more_room(by));
+        }
+        if kind.is_some_and(|k| k.legs) { shape.parts.iter_mut().for_each(|p| p.while_slid = true) }
         // From a distance too it has to go with every frame: what is late by a moment hangs where the cloth was then.
         if swings { shape.parts.iter_mut().for_each(|p| p.far = false) }
         if swings && (!shape.chest || kind.is_some_and(|k| k.press > 0.0)) {
@@ -543,6 +595,7 @@ pub fn read_worn(found: &[Found], on_person: &HashMap<u32, Made>) -> Worn {
         }
         out.bones.extend(group.iter().flat_map(|f| f.bones.iter().copied()));
     }
+    one_sided(&mut out);
     // A vest that hangs on her breasts like a bra does is still no bra when there is another top under it.
     let chest = |s: &Shape, t: &Shape| crate::tent::further_out((&s.made, &s.tris), (&t.made, &t.tris)).is_some_and(|by| by > OVER_TOP);
     while let Some(i) = (0..out.skin.len()).find(|i| out.skin[*i].cups && out.cloth.iter().chain(&out.skin).any(|t| t.chest && !std::ptr::eq(t, &out.skin[*i]) && chest(&out.skin[*i], t))) {
@@ -577,5 +630,41 @@ mod hers {
         assert!(!known_as_hers(&mut known, &[("jacket", false)]));
         assert!(!known_as_hers(&mut known, &[("shoe", false)]));
         assert!(known_as_hers(&mut known, &[("skin", false), ("skin from afar", false)]));
+    }
+}
+
+#[cfg(test)]
+mod one_sided {
+    use super::*;
+
+    /// A tube round her, and the same with a back to every face.
+    fn tube(r: f32) -> (Vec<V3>, Vec<[u32; 3]>) {
+        let made = (0..10).flat_map(|z| (0..36).map(move |i| { let a = (i as f32 * 10.0).to_radians(); v3(r * a.sin(), -r * a.cos(), z as f32 * 0.02) })).collect();
+        let at = |i: u32, z: u32| z * 36 + i % 36;
+        (made, (0..9).flat_map(|z| (0..36).flat_map(move |i| [[at(i, z), at(i + 1, z), at(i, z + 1)], [at(i + 1, z), at(i + 1, z + 1), at(i, z + 1)]])).collect())
+    }
+
+    fn both(tris: &[[u32; 3]], n: u32) -> Vec<[u32; 3]> { tris.iter().map(|t| t.map(|v| v + n)).map(|[a, b, c]| [a, c, b]).chain(tris.iter().copied()).collect() }
+
+    #[test]
+    fn of_fishnets_only_the_outside_counts() {
+        let ((skin, skin_tris), (net, tris)) = (tube(0.15), tube(0.152));
+        let n = net.len() as u32;
+        // The back has points of its own.
+        let twice = [net.clone(), net.clone()].concat();
+        let mut worn = Worn::default();
+        worn.skin.push(Shape { made: skin, tris: skin_tris, hers: true, lower: true, ..Default::default() });
+        worn.skin.push(Shape { made: twice.clone(), tris: both(&tris, n), ..Default::default() });
+        // A top that is moved itself.
+        worn.skin.push(Shape { made: twice, tris: both(&tris, n), cups: true, ..Default::default() });
+        one_sided(&mut worn);
+        assert_eq!(worn.skin[1].tris, tris);
+        assert_eq!(worn.skin[2].tris.len(), 2 * tris.len());
+        let over = |s: &Shape| ogc::contact::Body::new(s.made.len(), &s.tris, &s.made).height(v3(0.0, -0.155, 0.09), 0.02).unwrap();
+        assert!((over(&worn.skin[1]) - 0.003).abs() < 1e-3);
+        // Tights with one side only stay as they are.
+        let before = worn.skin[1].tris.clone();
+        one_sided(&mut worn);
+        assert_eq!(worn.skin[1].tris, before);
     }
 }

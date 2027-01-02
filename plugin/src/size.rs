@@ -55,7 +55,23 @@ pub fn chosen(drawables: &[usize]) -> f32 {
 /// What the user set for a piece on how it gets smaller. The usual with a vi_body that has no such thing.
 pub fn tune(drawables: &[usize]) -> Tune {
     let Some(ask) = ask_tune() else { return Tune::default() };
-    drawables.iter().map(|d| Tune::unpack(ask(*d as u64))).find(|t| *t != Tune::default()).unwrap_or_default()
+    drawables.iter().map(|d| Tune { push: push_of(*d), ..Tune::unpack(ask(*d as u64)) }).find(|t| *t != Tune::default()).unwrap_or_default()
+}
+
+/// [`Tune::push`] of a piece, which the eight parts have no room for. 0 with a vi_body that has no such thing.
+#[cfg(all(windows, feature = "top-size"))]
+fn push_of(drawable: usize) -> f32 {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let m = unsafe { GetModuleHandleA(c"vi_body.asi".as_ptr().cast()) };
+    let at = if m.is_null() { None } else { unsafe { GetProcAddress(m, c"vi_body_top_push".as_ptr().cast()) } };
+    let Some(at) = at else { return 0.0 };
+    let ask = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(u64) -> u32>(at) };
+    (ask(drawable as u64) as f32 / 100.0).clamp(0.0, Tune::MOST)
+}
+
+#[cfg(not(all(windows, feature = "top-size")))]
+fn push_of(_: usize) -> f32 {
+    0.0
 }
 
 #[cfg(all(windows, feature = "top-size"))]
@@ -69,6 +85,62 @@ fn ask_tune() -> Option<extern "system" fn(u64) -> u64> {
 #[cfg(not(all(windows, feature = "top-size")))]
 fn ask_tune() -> Option<extern "system" fn(u64) -> u64> {
     None
+}
+
+/// All that is set for a piece, as one number.
+pub fn set(drawables: &[usize]) -> u64 {
+    let size = (chosen(drawables) * 200.0).round() as u64;
+    crate::recall::number(std::iter::once(size).chain(format!("{:?}", tune(drawables)).bytes().map(u64::from)))
+}
+
+/// Whether vi_body knows yet what was set for the piece: it finds out which item it is a moment after it was put on.
+#[cfg(windows)]
+pub fn is_known(drawables: &[usize]) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let m = unsafe { GetModuleHandleA(c"vi_body.asi".as_ptr().cast()) };
+    let at = if m.is_null() { None } else { unsafe { GetProcAddress(m, c"vi_body_top_known".as_ptr().cast()) } };
+    let Some(at) = at else { return true };
+    let ask = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(u64) -> i32>(at) };
+    drawables.iter().any(|d| ask(*d as u64) != 0)
+}
+
+/// How big her breasts are, in twentieths of the game's own. 0: nobody says.
+#[cfg(windows)]
+pub fn breasts() -> u32 {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let m = unsafe { GetModuleHandleA(c"vi_body.asi".as_ptr().cast()) };
+    let at = if m.is_null() { None } else { unsafe { GetProcAddress(m, c"vi_body_breasts".as_ptr().cast()) } };
+    at.map_or(0, |at| unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn() -> u32>(at) }())
+}
+
+#[cfg(not(windows))]
+pub fn breasts() -> u32 {
+    0
+}
+
+/// The drawables that are loaded of what is being put on her, before she shows them.
+#[cfg(windows)]
+pub fn coming() -> Vec<usize> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let m = unsafe { GetModuleHandleA(c"vi_body.asi".as_ptr().cast()) };
+    let at = if m.is_null() { None } else { unsafe { GetProcAddress(m, c"vi_body_coming".as_ptr().cast()) } };
+    let Some(at) = at else { return Vec::new() };
+    let ask = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(*mut u64, u32) -> u32>(at) };
+    let mut all = [0u64; 96];
+    let n = ask(all.as_mut_ptr(), all.len() as u32) as usize;
+    all[..n.min(all.len())].iter().map(|d| *d as usize).collect()
+}
+
+/// Whether the piece is shown in the size that is set.
+#[cfg(feature = "top-size")]
+pub fn is_there(drawables: &[usize]) -> bool {
+    let want = chosen(drawables);
+    drawables.iter().any(|d| (ogc_cloth_size(*d as u64) - want).abs() < 0.01)
+}
+
+#[cfg(not(feature = "top-size"))]
+pub fn is_there(_: &[usize]) -> bool {
+    true
 }
 
 /// The same for everything worn, piece by piece.
@@ -238,10 +310,11 @@ pub fn on(is: bool) {
 }
 
 /// For vi_body, which makes her breasts smaller under clothes that can't hold them: 1 when what is worn in one layer holds them
-/// at full size, 2 when a jacket over a top does, 3 for both. Jackets do not yet. Any thread.
+/// at full size, 2 when a jacket over a top does, 3 for both. Both while clothes are looked after: a jacket must not change
+/// her size. Any thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn ogc_cloth_full_size() -> i32 {
-    i32::from(ON.load(std::sync::atomic::Ordering::Relaxed))
+    3 * i32::from(ON.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(test)]
